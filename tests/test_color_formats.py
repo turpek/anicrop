@@ -3,7 +3,17 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from anicrop.color import convert_bgr_to_format, convert_image_format
+from anicrop.color import (
+    _HAS_CY_COLOR,
+    _cy_prgba_to_rgb,
+    _cy_prgba_to_rgba,
+    _cy_prgba_to_rgbx,
+    _cy_rgb_to_rgbx,
+    _cy_rgba_to_prgba,
+    _cy_rgbx_to_rgb,
+    convert_bgr_to_format,
+    convert_image_format,
+)
 from anicrop.enums import ImageFormat
 from anicrop.image import Image
 
@@ -297,3 +307,135 @@ def test_convert_bgr_to_format_gray_alpha_scaling(
     converted = convert_bgr_to_format(bgr, ImageFormat.GRAY_ALPHA)
     assert converted.dtype == dtype
     assert converted[0, 0, 1] == expected_alpha
+
+
+# ==============================================================================
+# Regressão: Strides/Contiguidade e Paridade Cython x NumPy em color.py
+# ==============================================================================
+
+
+def _make_strided_color_view(arr: np.ndarray, mode: str) -> np.ndarray:
+    """Cria uma view nao contigua por linha para testar conversoes de cor."""
+    if mode == "channel_slice":
+        h, w, ch = arr.shape
+        backing = np.full((h, w, ch + 1), 255, dtype=arr.dtype)
+        backing[..., :ch] = arr
+        return backing[..., :ch]
+    if mode == "flip_x":
+        return arr[:, ::-1, :].copy()[:, ::-1, :]
+    if mode == "step_x":
+        h, w, ch = arr.shape
+        backing = np.zeros((h, w * 2, ch), dtype=arr.dtype)
+        backing[:, ::2, :] = arr
+        return backing[:, ::2, :]
+    if mode == "flip_ch":
+        return arr[:, :, ::-1].copy()[:, :, ::-1]
+    if mode == "fortran":
+        return np.asfortranarray(arr)
+    raise ValueError(f"Modo desconhecido: {mode}")
+
+
+def _make_valid_color_sample(src_fmt: ImageFormat, seed: int = 42) -> np.ndarray:
+    """Gera amostra uint8 valida para o formato (incluindo invariante premultiplicada para PRGBA)."""
+    rng = np.random.default_rng(seed)
+    raw = rng.integers(0, 256, size=(10, 10, src_fmt.channels), dtype=np.uint8)
+    if src_fmt == ImageFormat.PRGBA:
+        alpha = raw[..., 3:4].astype(np.uint16)
+        raw[..., :3] = ((raw[..., :3].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        raw[0, 0] = [0, 0, 0, 0]
+        raw[0, 1] = [255, 128, 64, 255]
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("src_fmt", "dst_fmt"),
+    [
+        pytest.param(ImageFormat.RGBA, ImageFormat.PRGBA, id="rgba_to_prgba"),
+        pytest.param(ImageFormat.PRGBA, ImageFormat.RGBA, id="prgba_to_rgba"),
+        pytest.param(ImageFormat.RGB, ImageFormat.RGBX, id="rgb_to_rgbx"),
+        pytest.param(ImageFormat.RGBX, ImageFormat.RGB, id="rgbx_to_rgb"),
+        pytest.param(ImageFormat.PRGBA, ImageFormat.RGB, id="prgba_to_rgb"),
+        pytest.param(ImageFormat.PRGBA, ImageFormat.RGBX, id="prgba_to_rgbx"),
+    ],
+)
+@pytest.mark.parametrize(
+    "stride_mode",
+    [
+        pytest.param("channel_slice", id="channel_slice"),
+        pytest.param("flip_x", id="flip_x"),
+        pytest.param("step_x", id="step_x"),
+        pytest.param("flip_ch", id="flip_ch"),
+        pytest.param("fortran", id="fortran"),
+    ],
+)
+def test_color_convert_strided_input_matches_contiguous(
+    src_fmt: ImageFormat,
+    dst_fmt: ImageFormat,
+    stride_mode: str,
+) -> None:
+    """Valida que entradas com strides nao contiguos por linha produzem saida identica a contigua."""
+    sample = _make_valid_color_sample(src_fmt, seed=71)
+    expected = convert_image_format(sample, src_fmt, dst_fmt)
+
+    strided = _make_strided_color_view(sample, stride_mode)
+    actual = convert_image_format(strided, src_fmt, dst_fmt)
+
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.skipif(not _HAS_CY_COLOR, reason="Extensão nativa Cython não compilada")
+@pytest.mark.parametrize(
+    ("kernel", "src_ch", "dst_ch"),
+    [
+        pytest.param(_cy_rgba_to_prgba, 4, 4, id="rgba_to_prgba"),
+        pytest.param(_cy_prgba_to_rgba, 4, 4, id="prgba_to_rgba"),
+        pytest.param(_cy_rgb_to_rgbx, 3, 4, id="rgb_to_rgbx"),
+        pytest.param(_cy_rgbx_to_rgb, 4, 3, id="rgbx_to_rgb"),
+        pytest.param(_cy_prgba_to_rgb, 4, 3, id="prgba_to_rgb"),
+        pytest.param(_cy_prgba_to_rgbx, 4, 4, id="prgba_to_rgbx"),
+    ],
+)
+def test_native_color_rejects_non_row_contiguous_directly(
+    kernel: object,
+    src_ch: int,
+    dst_ch: int,
+) -> None:
+    """Valida que kernels nativos de cor rejeitam diretamente views nao contiguas por linha."""
+    src_flipped = np.full((4, 4, src_ch), 120, dtype=np.uint8)[:, ::-1, :]
+    dst_ok = np.empty((4, 4, dst_ch), dtype=np.uint8)
+    src_ok = np.full((4, 4, src_ch), 120, dtype=np.uint8)
+    dst_flipped = np.empty((4, 4, dst_ch), dtype=np.uint8)[:, ::-1, :]
+
+    with pytest.raises(ValueError, match="contígu"):
+        kernel(src_flipped, dst_ok)  # type: ignore[operator]
+    with pytest.raises(ValueError, match="contígu"):
+        kernel(src_ok, dst_flipped)  # type: ignore[operator]
+
+
+@pytest.mark.skipif(not _HAS_CY_COLOR, reason="Extensão nativa Cython não compilada")
+@pytest.mark.parametrize(
+    ("src_fmt", "dst_fmt", "atol"),
+    [
+        pytest.param(ImageFormat.RGBA, ImageFormat.PRGBA, 1, id="rgba_to_prgba"),
+        pytest.param(ImageFormat.PRGBA, ImageFormat.RGBA, 1, id="prgba_to_rgba"),
+        pytest.param(ImageFormat.RGB, ImageFormat.RGBX, 0, id="rgb_to_rgbx"),
+        pytest.param(ImageFormat.RGBX, ImageFormat.RGB, 0, id="rgbx_to_rgb"),
+        pytest.param(ImageFormat.PRGBA, ImageFormat.RGB, 1, id="prgba_to_rgb"),
+        pytest.param(ImageFormat.PRGBA, ImageFormat.RGBX, 1, id="prgba_to_rgbx"),
+    ],
+)
+def test_color_cython_numpy_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    src_fmt: ImageFormat,
+    dst_fmt: ImageFormat,
+    atol: int,
+) -> None:
+    """Valida paridade numerica entre Cython e NumPy para todas as conversoes aceleradas de cor."""
+    sample = _make_valid_color_sample(src_fmt, seed=91)
+    cy_out = convert_image_format(sample, src_fmt, dst_fmt)
+
+    monkeypatch.setattr("anicrop.color._HAS_CY_COLOR", False)
+    np_out = convert_image_format(sample, src_fmt, dst_fmt)
+
+    max_diff = int(np.max(np.abs(cy_out.astype(np.int16) - np_out.astype(np.int16))))
+    assert max_diff <= atol

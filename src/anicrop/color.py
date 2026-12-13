@@ -42,12 +42,28 @@ except ImportError:
 # =========================================================================
 
 
+def _is_row_contiguous(arr: np.ndarray) -> bool:
+    """Retorna True se cada linha de um array 3D for contígua em memória."""
+    if arr.ndim != 3:
+        return False
+    itemsize = arr.itemsize
+    w, ch = arr.shape[1], arr.shape[2]
+    return (ch <= 1 or arr.strides[2] == itemsize) and (
+        w <= 1 or arr.strides[1] == ch * itemsize
+    )
+
+
+def _ensure_row_contiguous_readonly(arr: np.ndarray) -> np.ndarray:
+    """Retorna a própria view se for contígua por linha, ou uma cópia C-contígua caso contrário."""
+    return arr if _is_row_contiguous(arr) else np.ascontiguousarray(arr)
+
+
 def _rgba_to_prgba(data: np.ndarray) -> np.ndarray:
     """Pré-multiplica os canais RGB pelo canal alfa (RGBA -> PRGBA)."""
     h, w = data.shape[:2]
     out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_rgba_to_prgba is not None:
-        _cy_rgba_to_prgba(data, out)
+    if _HAS_CY_COLOR and _cy_rgba_to_prgba is not None and data.dtype == np.uint8:
+        _cy_rgba_to_prgba(_ensure_row_contiguous_readonly(data), out)
         return out
 
     alpha = data[..., 3:4].astype(np.float32) / 255.0
@@ -61,8 +77,8 @@ def _prgba_to_rgba(data: np.ndarray) -> np.ndarray:
     """Desmultiplica os canais RGB pelo canal alfa (PRGBA -> RGBA)."""
     h, w = data.shape[:2]
     out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_prgba_to_rgba is not None:
-        _cy_prgba_to_rgba(data, out)
+    if _HAS_CY_COLOR and _cy_prgba_to_rgba is not None and data.dtype == np.uint8:
+        _cy_prgba_to_rgba(_ensure_row_contiguous_readonly(data), out)
         return out
 
     alpha = data[..., 3:4].astype(np.float32)
@@ -81,8 +97,8 @@ def _rgb_to_rgbx(data: np.ndarray) -> np.ndarray:
     """Adiciona um canal de padding de 32 bits (RGB -> RGBX)."""
     h, w = data.shape[:2]
     out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_rgb_to_rgbx is not None:
-        _cy_rgb_to_rgbx(data, out)
+    if _HAS_CY_COLOR and _cy_rgb_to_rgbx is not None and data.dtype == np.uint8:
+        _cy_rgb_to_rgbx(_ensure_row_contiguous_readonly(data), out)
         return out
 
     out[..., :3] = data[..., :3]
@@ -94,8 +110,8 @@ def _rgbx_to_rgb(data: np.ndarray) -> np.ndarray:
     """Descarta o canal de padding de 32 bits (RGBX -> RGB)."""
     h, w = data.shape[:2]
     out = np.empty((h, w, 3), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_rgbx_to_rgb is not None:
-        _cy_rgbx_to_rgb(data, out)
+    if _HAS_CY_COLOR and _cy_rgbx_to_rgb is not None and data.dtype == np.uint8:
+        _cy_rgbx_to_rgb(_ensure_row_contiguous_readonly(data), out)
         return out
 
     return np.ascontiguousarray(data[..., :3])
@@ -120,8 +136,8 @@ def _prgba_to_rgb(data: np.ndarray) -> np.ndarray:
     """Desmultiplica e descarta o canal alfa (PRGBA -> RGB)."""
     h, w = data.shape[:2]
     out = np.empty((h, w, 3), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_prgba_to_rgb is not None:
-        _cy_prgba_to_rgb(data, out)
+    if _HAS_CY_COLOR and _cy_prgba_to_rgb is not None and data.dtype == np.uint8:
+        _cy_prgba_to_rgb(_ensure_row_contiguous_readonly(data), out)
         return out
 
     alpha = data[..., 3:4].astype(np.float32)
@@ -155,8 +171,8 @@ def _prgba_to_rgbx(data: np.ndarray) -> np.ndarray:
     """Desmultiplica PRGBA e converte para RGBX (PRGBA -> RGBX)."""
     h, w = data.shape[:2]
     out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_prgba_to_rgbx is not None:
-        _cy_prgba_to_rgbx(data, out)
+    if _HAS_CY_COLOR and _cy_prgba_to_rgbx is not None and data.dtype == np.uint8:
+        _cy_prgba_to_rgbx(_ensure_row_contiguous_readonly(data), out)
         return out
 
     alpha = data[..., 3:4].astype(np.float32)

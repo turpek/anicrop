@@ -205,6 +205,29 @@ def test_min_pool_alpha_strided_array():
     assert np.all(dst == 200)
 
 
+@pytest.mark.skipif(_cy_min_pool_alpha is None, reason="Cython blend não disponível")
+def test_min_pool_alpha_negative_stride_and_strided_dst():
+    """Valida se min_pool_alpha funciona com src invertido horizontalmente e dst nao contiguo."""
+    src = np.full((16, 16, 4), 255, dtype=np.uint8)
+    src[:, :8, 3] = 40
+    flipped = src[:, ::-1, :]
+
+    dst_backing = np.zeros((8, 16), dtype=np.uint8)
+    dst_strided = dst_backing[:, ::2]
+    _cy_min_pool_alpha(flipped, dst_strided)
+
+    assert np.all(dst_strided[:, :4] == 255)
+    assert np.all(dst_strided[:, 4:] == 40)
+
+    rgb = np.full((16, 16, 3), 120, dtype=np.uint8)[:, ::-1, :]
+    dst_rgb_backing = np.zeros((8, 16), dtype=np.uint8)
+    dst_rgb = dst_rgb_backing[:, ::2]
+    _cy_min_pool_alpha(rgb, dst_rgb)
+
+    assert np.all(dst_rgb == 255)
+    assert np.all(dst_rgb_backing[:, 1::2] == 0)
+
+
 # ==============================================================================
 # Oclusão e Early-Exit na Cena (SceneTraverser / render_scene)
 # ==============================================================================
