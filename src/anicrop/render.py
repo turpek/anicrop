@@ -512,8 +512,10 @@ class SceneTraverser:
         self,
         container: Sequence[BaseLayer] | Container,
         view_region: Region | None = None,
-        local=False,
+        local: bool = False,
+        miniview: np.ndarray | None = None,
     ) -> list[tuple[BaseLayer, Image, Region]]:
+        active_miniview = self.miniview if miniview is None else miniview
         rendered_items: list[tuple[BaseLayer, Image, Region]] = []
 
         for item in reversed(container):
@@ -522,7 +524,10 @@ class SceneTraverser:
                 continue
 
             if isinstance(item, GroupLayer):
-                children_items = self.traverse(item, frame.dst_region)
+                child_miniview = np.zeros(self.target_size, dtype=np.uint8)
+                children_items = self.traverse(
+                    item, frame.dst_region, miniview=child_miniview
+                )
 
                 if children_items:
                     group_format = children_items[0][1].format.with_alpha
@@ -536,7 +541,17 @@ class SceneTraverser:
                         group_image, item, frame, self.interp
                     )
                     rendered_items.append((item, group_image, frame.targ_region))  # type: ignore[arg-type]
-                    if np.all(self.miniview == 255):
+
+                    group_opacity_mask = generate_opacity_mask(
+                        group_image,
+                        frame.dst_region,
+                        self.surface.size,
+                        self.target_size,
+                        opacity=item.opacity,
+                        blend_mode=item.blend_mode,
+                    )
+                    np.maximum(active_miniview, group_opacity_mask, out=active_miniview)
+                    if np.all(active_miniview == 255):
                         break
             else:
                 image = self.renderer.render_area(item, frame, self.interp)
@@ -545,8 +560,10 @@ class SceneTraverser:
                     rendered_items.append((item, image, frame.targ_region))  # type: ignore[arg-type]
 
                     if item._opacity_mask is not None:
-                        np.maximum(self.miniview, item._opacity_mask, out=self.miniview)
-                    if np.all(self.miniview == 255):
+                        np.maximum(
+                            active_miniview, item._opacity_mask, out=active_miniview
+                        )
+                    if np.all(active_miniview == 255):
                         break
 
         return rendered_items

@@ -392,7 +392,9 @@ def test_scene_traverser_recursivo_com_culling(mocker):
     group_raiz.append(layer2)
 
     mock_renderer = mocker.MagicMock()
-    mock_renderer.render_area.return_value = Image.new((100, 100), ImageFormat.RGBA)
+    mock_renderer.render_area.return_value = Image.new(
+        (100, 100), ImageFormat.RGBA, color=(255, 255, 255, 255)
+    )
 
     mock_frame = mocker.MagicMock()
     mock_frame.dst_region = Region.from_size(100, 100)
@@ -444,6 +446,82 @@ def test_scene_traverser_ignora_tudo_se_raiz_for_invisivel():
     result = traverser.traverse([root])
 
     assert result == []
+
+
+def test_group_layer_fractional_opacity_preserves_background_under_opaque_child():
+    """Valida que um GroupLayer com opacidade < 1 e filho opaco nao oculta o fundo abaixo dele."""
+    bg = make_layer(100, 100, color=(255, 0, 0, 255))
+    child = make_layer(100, 100, color=(0, 0, 255, 255))
+    group = GroupLayer()
+    group.append(child)
+    group.opacity = 0.5
+
+    renderer = CanvasRender()
+    result = renderer.render_scene([bg, group], Canvas.from_size(100, 100))
+
+    np.testing.assert_allclose(result[50, 50], [128, 0, 128, 255], atol=1)
+
+
+def test_group_layer_multiply_preserves_and_multiplies_background():
+    """Valida que um GroupLayer em modo MULTIPLY com filho opaco nao descarta o fundo."""
+    bg = make_layer(100, 100, color=(200, 100, 50, 255))
+    child = make_layer(100, 100, color=(128, 255, 128, 255))
+    group = GroupLayer()
+    group.append(child)
+    group.blend_mode = BlendMode.MULTIPLY
+
+    renderer = CanvasRender()
+    result = renderer.render_scene([bg, group], Canvas.from_size(100, 100))
+
+    np.testing.assert_allclose(result[50, 50], [100, 100, 25, 255], atol=1)
+
+
+def test_group_layer_with_partial_mask_preserves_background_in_masked_area():
+    """Valida que um GroupLayer mascarado preserva o fundo nas areas vazadas pela mascara."""
+    bg = make_layer(100, 100, color=(255, 0, 0, 255))
+    child = make_layer(100, 100, color=(0, 0, 255, 255))
+    group = GroupLayer()
+    group.append(child)
+    mask_arr = np.zeros((100, 100, 1), dtype=np.uint8)
+    mask_arr[:, :50] = 255
+    group.set_mask(Image(mask_arr, ImageFormat.GRAY), Region.from_size(100, 100))
+
+    renderer = CanvasRender()
+    result = renderer.render_scene([bg, group], Canvas.from_size(100, 100))
+
+    np.testing.assert_array_equal(result[50, 20], [0, 0, 255, 255])
+    np.testing.assert_array_equal(result[50, 80], [255, 0, 0, 255])
+
+
+def test_nested_group_layers_isolate_miniview_across_levels():
+    """Valida que grupos aninhados isolam o mapa de oclusao sem apagar o fundo do grupo externo."""
+    bg = make_layer(100, 100, color=(0, 255, 0, 255))
+    inner_child = make_layer(100, 100, color=(255, 0, 0, 255))
+    inner_group = GroupLayer()
+    inner_group.append(inner_child)
+    outer_group = GroupLayer()
+    outer_group.append(inner_group)
+    outer_group.opacity = 0.5
+
+    renderer = CanvasRender()
+    result = renderer.render_scene([bg, outer_group], Canvas.from_size(100, 100))
+
+    np.testing.assert_allclose(result[50, 50], [128, 128, 0, 255], atol=1)
+
+
+def test_opaque_group_layer_still_culls_layers_beneath_it(mocker):
+    """Valida que um GroupLayer 100% opaco continua aplicando early-exit sobre camadas abaixo."""
+    bg = make_layer(100, 100, color=(255, 0, 0, 255))
+    child = make_layer(100, 100, color=(0, 0, 255, 255))
+    group = GroupLayer()
+    group.append(child)
+
+    renderer = CanvasRender()
+    spy = mocker.spy(renderer, "render_area")
+    result = renderer.render_scene([bg, group], Canvas.from_size(100, 100))
+
+    assert spy.call_count == 1
+    np.testing.assert_array_equal(result[50, 50], [0, 0, 255, 255])
 
 
 # ==============================================================================
