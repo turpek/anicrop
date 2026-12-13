@@ -122,42 +122,39 @@ class BlurFilter(Effect):
         effective_ry = self.radius_y * scale_y
 
         effective_angle = (effective_angle + 180.0) % 360.0 - 180.0
+        angle_mod_180 = effective_angle % 180.0
+        is_axis_aligned = angle_mod_180 < 1e-4 or abs(angle_mod_180 - 180.0) < 1e-4
+        same_radii = abs(effective_rx - effective_ry) < 1e-4
+        is_isotropic = same_radii and self.angle == 0.0
+        is_explicit_directional = same_radii and self.angle != 0.0
 
-        if (
-            abs(effective_rx - effective_ry) < 1e-4
-            and effective_rx > 0
-            and self.mode == BlurMode.GAUSSIAN
-            and effective_angle == 0.0
-        ):
+        if is_isotropic and effective_rx > 0 and self.mode == BlurMode.GAUSSIAN:
             sigma = effective_rx
             processed = cv2.GaussianBlur(src_data, (0, 0), sigmaX=sigma, sigmaY=sigma)
-        elif self.mode in (BlurMode.GAUSSIAN, BlurMode.BOX) and (
-            effective_angle != 0.0 or abs(effective_rx - effective_ry) >= 1e-4
-        ):
-            if effective_angle != 0.0:
-                length = max(effective_rx, effective_ry)
-                processed = self._apply_directional(src_data, length, effective_angle)
-            else:
-                # Anisotrópico puro alinhado aos eixos cartesianos X e Y
-                if self.mode == BlurMode.GAUSSIAN:
-                    processed = src_data
-                    if effective_rx > 0:
-                        kx = max(3, int(math.ceil(effective_rx * 3.0))) | 1
-                        processed = cv2.GaussianBlur(
-                            processed, (kx, 1), sigmaX=effective_rx, sigmaY=0
-                        )
-                    if effective_ry > 0:
-                        ky = max(3, int(math.ceil(effective_ry * 3.0))) | 1
-                        processed = cv2.GaussianBlur(
-                            processed, (1, ky), sigmaX=0, sigmaY=effective_ry
-                        )
-                else:
-                    kx = max(1, int(round(effective_rx * 2.0 + 1.0))) | 1
-                    ky = max(1, int(round(effective_ry * 2.0 + 1.0))) | 1
-                    processed = cv2.blur(src_data, (kx, ky))
-        elif self.mode == BlurMode.BOX:
+        elif is_isotropic and effective_rx > 0 and self.mode == BlurMode.BOX:
             k = max(1, int(round(effective_rx * 2.0 + 1.0))) | 1
             processed = cv2.blur(src_data, (k, k))
+        elif self.mode in (BlurMode.GAUSSIAN, BlurMode.BOX):
+            if is_explicit_directional or not is_axis_aligned:
+                length = max(effective_rx, effective_ry)
+                processed = self._apply_directional(src_data, length, effective_angle)
+            elif self.mode == BlurMode.GAUSSIAN:
+                # Anisotrópico puro alinhado aos eixos cartesianos X e Y
+                processed = src_data
+                if effective_rx > 0:
+                    kx = max(3, int(math.ceil(effective_rx * 3.0))) | 1
+                    processed = cv2.GaussianBlur(
+                        processed, (kx, 1), sigmaX=effective_rx, sigmaY=0
+                    )
+                if effective_ry > 0:
+                    ky = max(3, int(math.ceil(effective_ry * 3.0))) | 1
+                    processed = cv2.GaussianBlur(
+                        processed, (1, ky), sigmaX=0, sigmaY=effective_ry
+                    )
+            else:
+                kx = max(1, int(round(effective_rx * 2.0 + 1.0))) | 1
+                ky = max(1, int(round(effective_ry * 2.0 + 1.0))) | 1
+                processed = cv2.blur(src_data, (kx, ky))
         elif self.mode == BlurMode.MEDIAN:
             k = max(1, int(round(effective_rx * 2.0 + 1.0))) | 1
             processed = cv2.medianBlur(src_data, k)
