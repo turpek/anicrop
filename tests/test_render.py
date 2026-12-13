@@ -524,6 +524,50 @@ def test_opaque_group_layer_still_culls_layers_beneath_it(mocker):
     np.testing.assert_array_equal(result[50, 50], [0, 0, 255, 255])
 
 
+def test_scene_traverser_and_render_scene_normalize_group_layer_input():
+    """Valida que passar GroupLayer direto para traverse e render_scene equivale a [group]."""
+    child = make_layer(100, 100, color=(0, 120, 255, 255))
+    group = GroupLayer(name="RootGroup")
+    group.append(child)
+    mask_arr = np.zeros((100, 100, 1), dtype=np.uint8)
+    mask_arr[:, :50] = 255
+    group.set_mask(Image(mask_arr, ImageFormat.GRAY), Region.from_size(100, 100))
+
+    canvas = Canvas.from_size(100, 100)
+    renderer = CanvasRender()
+
+    direct_items = SceneTraverser(renderer, canvas, CanvasFrame).traverse(group)
+    list_items = SceneTraverser(renderer, canvas, CanvasFrame).traverse([group])
+
+    assert len(direct_items) == 1
+    assert direct_items[0][0] is group
+    assert direct_items[0][0] is list_items[0][0]
+    np.testing.assert_array_equal(direct_items[0][1][...], list_items[0][1][...])
+
+    direct_scene = renderer.render_scene(group, canvas)
+    list_scene = renderer.render_scene([group], canvas)
+    np.testing.assert_array_equal(direct_scene[...], list_scene[...])
+    np.testing.assert_array_equal(direct_scene[50, 20], [0, 120, 255, 255])
+    np.testing.assert_array_equal(direct_scene[50, 80], [0, 0, 0, 0])
+
+
+def test_scene_traverser_direct_invisible_group_returns_empty(mocker):
+    """Valida que traverse(group) com group.visible=False descarta o grupo sem renderizar filhos."""
+    child = make_layer(50, 50, color=(255, 0, 0, 255))
+    group = GroupLayer(name="HiddenGroup")
+    group.append(child)
+    group.visible = False
+
+    renderer = CanvasRender()
+    spy = mocker.spy(renderer, "render_area")
+    result = SceneTraverser(renderer, Canvas.from_size(50, 50), CanvasFrame).traverse(
+        group
+    )
+
+    assert result == []
+    assert spy.call_count == 0
+
+
 # ==============================================================================
 # Casos de Borda: Culling Total e Recortes de Borda no Renderizador
 # ==============================================================================

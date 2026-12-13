@@ -46,6 +46,36 @@ def calculate_mask_rect(mask: Mask | None, matrix: np.ndarray) -> Region | None:
     return None
 
 
+def expand_bounds(bounds: Region, base: BaseLayer) -> Region:
+    """Expande os limites geométricos de um nó de acordo com o padding dos efeitos ativos."""
+    if not base.effects:
+        return bounds
+    pad_t, pad_r, pad_b, pad_l = base.effects.get_padding()
+    if (pad_t | pad_r | pad_b | pad_l) == 0:
+        return bounds
+    return bounds.expand(
+        top=max(0, pad_t),
+        right=max(0, pad_r),
+        bottom=max(0, pad_b),
+        left=max(0, pad_l),
+    )
+
+
+def calculate_effective_region(base: BaseLayer) -> Region | None:
+    """Calcula a região efetiva de renderização de um BaseLayer (global_region + padding + máscara)."""
+    roi = expand_bounds(base.global_region, base)
+    if roi.width <= 0 or roi.height <= 0:
+        return None
+
+    if base.mask is not None and base.mask.visible and not base.mask.invert:
+        projected = base.mask.projected_region(mat_global(base))
+        if not roi.overlaps(projected):
+            return None
+        roi = roi & projected
+
+    return roi
+
+
 class BaseFrame(ABC):
     def __init__(
         self,
@@ -122,17 +152,7 @@ class BaseFrame(ABC):
 
     def _expand_bounds(self, bounds: Region, base: BaseLayer) -> Region:
         """Expande os limites geométricos da camada de acordo com o padding dos efeitos ativos."""
-        if not base.effects:
-            return bounds
-        pad_t, pad_r, pad_b, pad_l = base.effects.get_padding()
-        if (pad_t | pad_r | pad_b | pad_l) == 0:
-            return bounds
-        return bounds.expand(
-            top=max(0, pad_t),
-            right=max(0, pad_r),
-            bottom=max(0, pad_b),
-            left=max(0, pad_l),
-        )
+        return expand_bounds(bounds, base)
 
     @property
     def bounds(self) -> Region:
