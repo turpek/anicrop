@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from functools import reduce
 from operator import or_
 from typing import TYPE_CHECKING, Sequence
@@ -15,11 +16,44 @@ from anicrop.effect import BoundEffect
 from anicrop.enums import BlendMode, ImageFormat, InterpMode
 from anicrop.image import Image
 from anicrop.layer import Layer
+from anicrop.mask import Mask
 from anicrop.render import CanvasRender
 
 if TYPE_CHECKING:
     from anicrop.document import Document
     from anicrop.interfaces.cache import AbstractLayerCache
+
+
+def _clone_mask(mask: Mask) -> Mask:
+    """Cria uma cópia isolada de Mask preservando região, matriz original e buffer de pixels."""
+    mask_img = Image(mask.image[...].copy(), mask.image.format)
+    return Mask(
+        image=mask_img,
+        region=mask.region,
+        matrix=mask.matrix.copy(),
+        invert=mask.invert,
+        visible=mask.visible,
+        name=mask.name,
+    )
+
+
+def _clone_effects(source: BaseLayer, target: BaseLayer) -> None:
+    """Clona toda a pilha de efeitos de source para target com isolamento completo."""
+    for effect in source.effects:
+        if isinstance(effect, BoundEffect):
+            cloned_mask = _clone_mask(effect.mask) if effect.mask is not None else None
+            bound = BoundEffect(
+                copy.copy(effect.effect),
+                matrix=effect.matrix.copy(),
+                mask=cloned_mask,
+                visible=effect.visible,
+                name=effect.name,
+            )
+            target.effects.add(bound)
+        elif isinstance(effect, Mask):
+            target.effects.add(_clone_mask(effect))
+        else:
+            target.effects.add(copy.copy(effect))
 
 
 def clone_layer(layer: Layer) -> Layer:
@@ -48,34 +82,12 @@ def clone_layer(layer: Layer) -> Layer:
             )
         )
 
-    # 2. Clone mask with isolated NumPy buffer
+    # 2. Clone mask preserving its original anchor matrix and isolated buffer
     if layer.mask is not None:
-        mask_copy = Image(layer.mask.image[...].copy(), layer.mask.image.format)
-        cloned.set_mask(
-            image=mask_copy,
-            region=layer.mask.region,
-            invert=layer.mask.invert,
-            visible=layer.mask.visible,
-            name=layer.mask.name,
-        )
+        cloned._mask = _clone_mask(layer.mask)
 
-    # 3. Clone effects with new matrices
-    for effect in layer.effects:
-        if isinstance(effect, BoundEffect):
-            cloned_mask = None
-            if effect.mask is not None:
-                cloned_mask = Image(
-                    effect.mask.image[...].copy(), effect.mask.image.format
-                )
-            bound = BoundEffect(
-                effect.effect,
-                matrix=effect.matrix.copy(),
-                mask=cloned_mask,  # type: ignore[arg-type]
-                visible=effect.visible,
-            )
-            cloned.effects.add(bound)
-        else:
-            cloned.effects.add(effect)
+    # 3. Clone effects with isolated inner Effect, matrix and Mask
+    _clone_effects(layer, cloned)
 
     # 4. Preserve active Layout frame if fitted
     if layer.control.frame.region != layer.base.region:
@@ -102,31 +114,9 @@ def clone_group(group: GroupLayer) -> GroupLayer:
             cloned.append(clone_group(child))
 
     if group.mask is not None:
-        mask_copy = Image(group.mask.image[...].copy(), group.mask.image.format)
-        cloned.set_mask(
-            image=mask_copy,
-            region=group.mask.region,
-            invert=group.mask.invert,
-            visible=group.mask.visible,
-            name=group.mask.name,
-        )
+        cloned._mask = _clone_mask(group.mask)
 
-    for effect in group.effects:
-        if isinstance(effect, BoundEffect):
-            cloned_mask = None
-            if effect.mask is not None:
-                cloned_mask = Image(
-                    effect.mask.image[...].copy(), effect.mask.image.format
-                )
-            bound = BoundEffect(
-                effect.effect,
-                matrix=effect.matrix.copy(),
-                mask=cloned_mask,  # type: ignore[arg-type]
-                visible=effect.visible,
-            )
-            cloned.effects.add(bound)
-        else:
-            cloned.effects.add(effect)
+    _clone_effects(group, cloned)
 
     if group.control.frame.region != group.base.region:
         cloned.layout.fit(group.control.frame.region)

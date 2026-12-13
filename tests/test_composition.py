@@ -6,6 +6,7 @@ from operator import or_
 import numpy as np
 import pytest
 
+from anicrop.canvas import Canvas
 from anicrop.composition import (
     LayerComposition,
     clone_group,
@@ -21,6 +22,7 @@ from anicrop.enums import BlendMode, ImageFormat
 from anicrop.filter import BlurFilter
 from anicrop.image import Image
 from anicrop.layer import Layer
+from anicrop.mask import Mask
 from anicrop.render import CanvasRender
 from anicrop.spatial import Region
 
@@ -600,3 +602,90 @@ def test_doc_combine_bake_stack_repassa_cache(mocker):
 
     mock_render_container.assert_called_once()
     assert mock_render_container.call_args.kwargs["cache"] is mock_cache
+
+
+# ==============================================================================
+# Regressão Item (5): clone_layer/clone_group e flatten(group)/bake(group)
+# ==============================================================================
+
+
+def test_clone_layer_bound_effect_mask_is_mask_and_renders():
+    """Valida que BoundEffect.mask em clone_layer e uma Mask isolada e renderiza sem AttributeError."""
+    layer = make_layer((200, 40, 40, 255), (60, 60), name="Source")
+    mask_data = np.zeros((60, 60, 1), dtype=np.uint8)
+    mask_data[:30, :] = 255
+    mask = Mask(
+        Image(mask_data, ImageFormat.GRAY),
+        Region.from_size(60, 60),
+        np.identity(3, dtype=np.float32),
+        invert=False,
+        name="BlurMask",
+    )
+    blur = BlurFilter(4.0)
+    layer.effects.add(BoundEffect.from_layer(layer, blur, mask=mask))
+
+    cloned = clone_layer(layer)
+    cloned_effect = cloned.effects[0]
+
+    assert isinstance(cloned_effect, BoundEffect)
+    assert isinstance(cloned_effect.mask, Mask)
+    assert cloned_effect.mask is not mask
+    assert cloned_effect.mask.image is not mask.image
+    assert cloned_effect.effect is not blur
+
+    # Mutar o efeito interno no clone nao afeta o original
+    assert isinstance(cloned_effect.effect, BlurFilter)
+    cloned_effect.effect.radius_x = 12.0
+    assert blur.radius_x == 4.0
+
+    # Renderiza sem AttributeError
+    cloned_effect.effect.radius_x = 4.0
+    renderer = CanvasRender()
+    orig_img = renderer.render_layer(layer)
+    clone_img = renderer.render_layer(cloned)
+    assert orig_img is not None
+    assert clone_img is not None
+    np.testing.assert_array_equal(clone_img[...], orig_img[...])
+
+
+def test_clone_group_bound_effect_mask_and_inner_effect_isolation():
+    """Valida que clone_group clona BoundEffect.mask como Mask e isola o Effect interno."""
+    group = GroupLayer(name="EffectGroup")
+    group.append(make_layer((40, 180, 80, 255), (60, 60), name="Child"))
+    mask_data = np.full((60, 60, 1), 255, dtype=np.uint8)
+    mask = Mask(
+        Image(mask_data, ImageFormat.GRAY),
+        Region.from_size(60, 60),
+        np.identity(3, dtype=np.float32),
+        name="GroupEffectMask",
+    )
+    blur = BlurFilter(3.0)
+    group.effects.add(BoundEffect.from_layer(group, blur, mask=mask))
+
+    cloned = clone_group(group)
+    cloned_effect = cloned.effects[0]
+
+    assert isinstance(cloned_effect, BoundEffect)
+    assert isinstance(cloned_effect.mask, Mask)
+    assert cloned_effect.mask is not mask
+    assert cloned_effect.effect is not blur
+
+    renderer = CanvasRender()
+    rendered = renderer.render_scene([cloned], Canvas.from_size(60, 60))
+    assert rendered is not None
+
+
+def test_clone_layer_preserves_mask_matrix_after_transform():
+    """Valida que clone_layer preserva a matrix original da mascara sem recalcular via set_mask."""
+    layer = make_layer((255, 0, 0, 255), (50, 50), name="Shifted")
+    mask_data = np.full((50, 50, 1), 255, dtype=np.uint8)
+    layer.set_mask(Image(mask_data, ImageFormat.GRAY), Region.from_size(50, 50))
+    # Transformacao posterior altera mat_global(layer), mas mask.matrix original deve permanecer ancorada
+    layer.transform.translate(30, 20)
+
+    cloned = clone_layer(layer)
+
+    assert layer.mask is not None
+    assert cloned.mask is not None
+    np.testing.assert_array_equal(cloned.mask.matrix, layer.mask.matrix)
+    np.testing.assert_array_equal(cloned.mask.local_matrix, layer.mask.local_matrix)
