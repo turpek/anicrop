@@ -21,6 +21,7 @@ from anicrop.frame import (
     CanvasFrame,
     SurfaceProtocol,
     ViewportFrame,
+    calculate_effective_region,
 )
 from anicrop.image import Image, ImageFormat
 from anicrop.interfaces.buffer import AbstractScratchBuffer
@@ -513,6 +514,18 @@ class SceneTraverser:
         container: Sequence[BaseLayer] | Container,
         view_region: Region | None = None,
         local: bool = False,
+    ) -> list[tuple[BaseLayer, Image, Region]]:
+        """Percorre uma coleção ou nó raiz normalizando GroupLayer como elemento de topo."""
+        nodes: Sequence[BaseLayer] | Container = (
+            (container,) if isinstance(container, GroupLayer) else container
+        )
+        return self._traverse(nodes, view_region=view_region, local=local)
+
+    def _traverse(
+        self,
+        container: Sequence[BaseLayer] | Container,
+        view_region: Region | None = None,
+        local: bool = False,
         miniview: np.ndarray | None = None,
     ) -> list[tuple[BaseLayer, Image, Region]]:
         active_miniview = self.miniview if miniview is None else miniview
@@ -525,7 +538,7 @@ class SceneTraverser:
 
             if isinstance(item, GroupLayer):
                 child_miniview = np.zeros(self.target_size, dtype=np.uint8)
-                children_items = self.traverse(
+                children_items = self._traverse(
                     item, frame.dst_region, miniview=child_miniview
                 )
 
@@ -753,14 +766,36 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
 
     def render_layer(
         self,
-        layer: Layer,
+        layer: BaseLayer,
         interp: InterpMode = InterpMode.LANCZOS,
         local: bool = False,
         cache: AbstractLayerCache | None = None,
     ) -> Image | None:
+        roi = calculate_effective_region(layer)
+        if roi is None:
+            return None
+
+        if isinstance(layer, GroupLayer):
+            with freeze_geometry([layer]):
+                with (cache([layer]) if cache is not None else nullcontext()):
+                    traverser = SceneTraverser(
+                        self,
+                        Canvas(roi),
+                        self.frame_cls,
+                        interp=interp,
+                        target_size=self._target_size,
+                    )
+                    items = traverser.traverse(layer, local=local)
+                    return items[0][1] if items else None
+
+        if not isinstance(layer, Layer):
+            raise TypeError(
+                f"Expected Layer or GroupLayer, got {type(layer).__name__}."
+            )
+
         with freeze_geometry([layer]):
             with (cache([layer]) if cache is not None else nullcontext()):
-                frame = CanvasFrame(layer, Canvas(layer.global_region), local=local)
+                frame = CanvasFrame(layer, Canvas(roi), local=local)
                 return self.render_area(layer, frame, interp=interp)
 
     def render_container(
@@ -772,9 +807,17 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
         cache: AbstractLayerCache | None = None,
     ) -> Image | None:
         """Renderiza um contêiner ou sequência de nós (camadas ou grupos) instanciando automaticamente um Canvas
-        ajustado à união das regiões globais (global_region) de todos os nós renderizáveis.
+        ajustado à união das regiões efetivas de todos os nós renderizáveis.
         """
-        regions = [layer.global_region for layer in container if layer.is_renderable]
+        nodes: Sequence[BaseLayer] | Container = (
+            (container,) if isinstance(container, GroupLayer) else container
+        )
+        regions = [
+            roi
+            for node in nodes
+            if node.is_renderable
+            and (roi := calculate_effective_region(node)) is not None
+        ]
         if not regions:
             return None
 

@@ -5,6 +5,7 @@ from functools import reduce
 from operator import or_
 from typing import TYPE_CHECKING, Sequence
 
+from anicrop.blend import blend_normal, harmonize_rendered_image
 from anicrop.container import (
     _NULL_CONTAINER,
     BaseLayer,
@@ -14,6 +15,7 @@ from anicrop.container import (
 from anicrop.edit_layer import EDIT_LAYER_MAP, EditLayer
 from anicrop.effect import BoundEffect
 from anicrop.enums import BlendMode, ImageFormat, InterpMode
+from anicrop.frame import calculate_effective_region
 from anicrop.image import Image
 from anicrop.layer import Layer
 from anicrop.mask import Mask
@@ -167,18 +169,45 @@ def flatten(
     if not renderable_nodes:
         raise ValueError("No renderable layers found for flatten.")
 
-    roi = reduce(or_, (item.global_region for item in renderable_nodes))
     resolved_format = format if format is not None else renderable_nodes[-1].format
+    renderer = CanvasRender()
 
-    rendered_image = CanvasRender().render_container(
-        layers,
-        format=resolved_format,
-        interp=interp,
-        bg_color=bg_color,
-        cache=cache,
-    )
-    if rendered_image is None:
-        raise ValueError("Failed to render layers for flatten.")
+    if isinstance(layers, GroupLayer):
+        roi = calculate_effective_region(layers)
+        if roi is None:
+            raise ValueError("No renderable layers found for flatten.")
+        rendered_image = renderer.render_layer(layers, interp=interp, cache=cache)
+        if rendered_image is None:
+            raise ValueError("Failed to render layers for flatten.")
+        if bg_color is not None:
+            bg = Image.new(
+                rendered_image.size,
+                resolved_format,
+                color=bg_color,
+                dtype=rendered_image.dtype,
+            )
+            blend_normal(bg, harmonize_rendered_image(rendered_image, bg))
+            rendered_image = bg
+        elif format is not None and rendered_image.format != resolved_format:
+            rendered_image = rendered_image.to_format(resolved_format)
+    else:
+        regions = [
+            r
+            for item in renderable_nodes
+            if (r := calculate_effective_region(item)) is not None
+        ]
+        if not regions:
+            raise ValueError("No renderable layers found for flatten.")
+        roi = reduce(or_, regions)
+        rendered_image = renderer.render_container(
+            layers,
+            format=resolved_format,
+            interp=interp,
+            bg_color=bg_color,
+            cache=cache,
+        )
+        if rendered_image is None:
+            raise ValueError("Failed to render layers for flatten.")
 
     flat_layer = Layer(rendered_image, name=name)
     flat_layer.region = roi

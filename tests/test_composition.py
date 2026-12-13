@@ -574,19 +574,19 @@ def test_doc_combine_flatten_repassa_cache(mocker):
 
 
 def test_doc_combine_bake_repassa_cache(mocker):
-    """Valida se Combine.bake repassa o parametro cache para flatten."""
+    """Valida se Combine.bake repassa o parametro cache para CanvasRender.render_layer."""
     doc = Document("TestDoc", 100, 100, history=False)
     group = doc.add_group(name="Group")
     group.append(make_layer((255, 0, 0, 255), (30, 30), name="L0"))
-    mock_render_container = mocker.patch.object(
-        CanvasRender, "render_container", return_value=Image.new((30, 30), ImageFormat.RGBA)
+    mock_render_layer = mocker.patch.object(
+        CanvasRender, "render_layer", return_value=Image.new((30, 30), ImageFormat.RGBA)
     )
     mock_cache = mocker.MagicMock()
 
     _ = doc.combine.bake("Group", cache=mock_cache)
 
-    mock_render_container.assert_called_once()
-    assert mock_render_container.call_args.kwargs["cache"] is mock_cache
+    mock_render_layer.assert_called_once()
+    assert mock_render_layer.call_args.kwargs["cache"] is mock_cache
 
 
 def test_doc_combine_bake_stack_repassa_cache(mocker):
@@ -689,3 +689,74 @@ def test_clone_layer_preserves_mask_matrix_after_transform():
     assert cloned.mask is not None
     np.testing.assert_array_equal(cloned.mask.matrix, layer.mask.matrix)
     np.testing.assert_array_equal(cloned.mask.local_matrix, layer.mask.local_matrix)
+
+
+def test_flatten_group_preserves_effects_padding_and_matches_live_scene():
+    """Valida que flatten(group) aplica group.effects expandindo ROI pelo padding sem cortar o halo."""
+    group = GroupLayer(name="BlurredGroup")
+    child = make_layer((220, 45, 45, 255), (60, 60), name="Red")
+    group.append(child)
+    group.transform.translate(50, 50)
+    group.effects.add(BlurFilter(radius=6.0, affect_alpha=True))
+
+    flat = flatten(group, name="FlatBlurred")
+
+    assert flat.region.width > 60
+    assert flat.region.height > 60
+    assert len(flat.effects) == 0
+
+    renderer = CanvasRender()
+    canvas = Canvas.from_size(180, 180)
+    live = renderer.render_scene([group], canvas)
+    baked = renderer.render_scene([flat], canvas)
+    np.testing.assert_array_equal(baked[...], live[...])
+
+
+def test_flatten_group_preserves_mask_normal_and_inverted():
+    """Valida que flatten(group) aplica group.mask tanto com invert=False quanto invert=True."""
+    group_normal = GroupLayer(name="MaskedGroup")
+    group_normal.append(make_layer((0, 120, 255, 255), (100, 100), name="Blue"))
+    mask_data = np.full((40, 40, 1), 255, dtype=np.uint8)
+    group_normal.set_mask(
+        Image(mask_data, ImageFormat.GRAY),
+        Region.from_rect(30, 30, 40, 40),
+        invert=False,
+    )
+
+    flat_normal = flatten(group_normal, name="FlatMasked")
+    assert flat_normal.region == Region.from_rect(30, 30, 40, 40)
+    assert flat_normal.mask is None
+
+    group_inv = GroupLayer(name="InvertedMaskedGroup")
+    group_inv.append(make_layer((0, 120, 255, 255), (100, 100), name="BlueInv"))
+    group_inv.set_mask(
+        Image(mask_data.copy(), ImageFormat.GRAY),
+        Region.from_rect(30, 30, 40, 40),
+        invert=True,
+    )
+
+    flat_inv = flatten(group_inv, name="FlatInverted")
+    assert flat_inv.region == Region.from_rect(0, 0, 100, 100)
+    assert flat_inv.edits[0].image[50, 50, 3] == 0
+    assert flat_inv.edits[0].image[10, 10, 3] == 255
+
+
+def test_doc_combine_bake_group_preserves_effects_mask_and_no_double_opacity():
+    """Valida que doc.combine.bake(group) preserva efeitos/mascara sem dobrar opacity."""
+    doc = Document("BakeDoc", 180, 180, history=False)
+    bg = make_layer((50, 170, 70, 255), (180, 180), name="Bg")
+    doc.add(bg)
+
+    group = doc.add_group(name="StyledGroup")
+    child = make_layer((220, 45, 45, 255), (60, 60), name="Red")
+    group.append(child)
+    group.transform.translate(50, 50)
+    group.opacity = 0.5
+    group.effects.add(BlurFilter(radius=5.0, affect_alpha=True))
+
+    live_before = doc.render()
+    baked = doc.combine.bake("StyledGroup")
+    baked_after = doc.render()
+
+    assert baked.opacity == 0.5
+    np.testing.assert_array_equal(baked_after[...], live_before[...])
