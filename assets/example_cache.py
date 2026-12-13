@@ -1,8 +1,9 @@
 import time
 from pathlib import Path
 
-from anicrop import Document, ImageFormat, LayerCache
+from anicrop import Document, ImageFormat, LayerCache, Region
 from anicrop.content import FitContext
+from anicrop.effect import BoundEffect
 from anicrop.filter import BlurFilter
 
 ASSETS_DIR = Path(__file__).parent
@@ -14,21 +15,23 @@ doc = Document.open(ASSETS_DIR / "background.jpg", name="Fundo")
 personagem = doc.load_layer(ASSETS_DIR / "character.png", name="Personagem")
 chapeu = doc.load_layer(ASSETS_DIR / "hat.png", name="Chapeu")
 
-# 3. Redimensiona o chapéu e alinha na cabeça da personagem
-chapeu.content.resize(250, 250)
-chapeu.layout.pin((520, 196), anchor_x=0.5, anchor_y=1.0)
+# 3. Redimensiona o boné e alinha na cabeça da personagem
+chapeu.content.resize(205, 146)
+chapeu.transform.rotate(8)
+chapeu.layout.pin((496, 134), anchor_x=0.49, anchor_y=0.92)
 
-# 4. Agrupa o chapéu com a personagem em um grupo não-destrutivo
+# 4. Agrupa o boné com a personagem em um grupo não-destrutivo
 heroina = doc.combine.merge("Chapeu", name="Heroina", count=1)
 
 # 5. Enquadra a heroína proporcionalmente (fit_contain) e alinha à direita
-fit_payload = FitContext(heroina, doc.canvas).fit_contain()
+fit_target = Region.from_size(doc.canvas.width, doc.canvas.height * 0.86)
+fit_payload = FitContext(heroina, fit_target).fit_contain()
 heroina.content.fit(fit_payload)
-heroina.layout.align(doc.canvas, anchor_x=0.85, anchor_y=1.0)
+heroina.layout.align(doc.canvas, anchor_x=0.80, anchor_y=0.95)
 
 # 6. Aplica desfoque de profundidade de campo no fundo (filtro pesado)
 fundo = doc["Fundo"]
-fundo.bind_effect(BlurFilter(radius=4.0))
+fundo.effects.add(BoundEffect.from_layer(fundo, BlurFilter(radius=4.0)))
 
 # 7. Inicializa o LayerCache e registra toda a pilha de camadas
 cache = LayerCache()
