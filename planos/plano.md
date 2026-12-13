@@ -42,6 +42,7 @@ Este documento centraliza todos os objetivos arquiteturais, otimizações e o pr
 - [x] ~~35. Otimizações de Baixa Latência e Zero-Alloc na Invalidação do `LayerCache` (Comparação de Matriz por Bytes e `ListView`).~~
 - [x] ~~36. Container de Efeitos (`EffectStack`), Limpeza da `BaseLayer` e Reatividade Completa no Histórico (`ProxyEffectStack` e `ProxyEffect`).~~
 - [x] ~~37. Abstração Genérica de Pilhas Nomeadas (`NamedStack[T]`), Implementação do `EditStack`, Limpeza de `Layer` e Reatividade Completa no Histórico (`ProxyEditStack` e `ProxyEdit`).~~
+- [ ] 38. Simplificação e Desacoplamento do Sistema de Histórico Reativo via Contrato Declarativo (`history_spec`), Comandos Genéricos e Proxies Dinâmicos.
 
 ---
 
@@ -997,6 +998,105 @@ A validação de integridade do cache a cada frame é executada em loops interat
 * **Herança Especializada:** `EffectStack` (herda de `NamedStack[Effect]`) e `EditStack` (herda de `NamedStack[EditLayer]`) mantêm apenas seus métodos de domínio (`get_padding()` e `close()`).
 * **Unificação Reativa com `StackCommand`:** Comandos de snapshot isolados via `clear()` e `extend()` atendem ambas as pilhas. `ProxyNamedStack` unifica a interceptação de coleção para `ProxyEffectStack` e `ProxyEditStack`.
 * **Proxies de Nós Individuais:** `ProxyEdit` rastreia alterações escalares (`visible`, `blend_mode`) via `AdaptiveCommand`, garantindo 100% de cobertura de Undo/Redo no histórico.
+
+---
+
+## 🔄 38. Simplificação e Desacoplamento do Sistema de Histórico Reativo via Contrato Declarativo (`history_spec`), Comandos Genéricos e Proxies Dinâmicos (Planejado)
+
+### 📋 Sub-Tarefas de Execução
+
+- [ ] **38.1. Núcleo de Comandos Genéricos e Desacoplamento de `command.py`**
+  - Remover imports de classes concretas de domínio (`Layer`, `Container`, `Mask`, `NamedStack`) do núcleo genérico de `command.py` para permitir import unidirecional sem ciclos.
+  - Consolidar os comandos genéricos reutilizáveis com fábrica padronizada `Command.from_call(target, name, args, kwargs)` (eliminando `_extract_command_value` posicional):
+    - `AttrCommand` (delta $O(1)$ de 1 atributo com sentinela `_UNSET` para suportar atribuições para `None`).
+    - `FieldSnapshotCommand(*attrs)` (snapshot/restore de 1 ou mais atributos internos com `.copy()` automático quando aplicável).
+    - `CollectionCommand` (snapshot `list(target)` → `clear()` + `extend()` para pilhas/sequências).
+    - `SliceCommand` (micro-snapshot de `target[key]` para `__setitem__`).
+    - `MacroCommand` / `Policy.ATOMIC` e `Policy.CHAIN` (mesclagem de encadeamento fluente por `merge_key`, eliminando dependência de `__del__`).
+  - Isolar comandos relacionais/específicos de domínio (`ReparentCommand`, `GeometryCommand`) mantendo o mesmo contrato `from_call`.
+  - Definir o descritor `Track(command, policy)` e o protocolo `Trackable` (`@classmethod def history_spec(cls) -> dict[str, Track]`).
+- [ ] **38.2. Adoção do Contrato Único `history_spec()` nas Classes de Domínio**
+  - Implementar **exclusivamente 1 método** (`history_spec()`) nas classes que possuem operações além de atributos escalares simples: `Mask`, `NamedStack`, `Composer`, `Container`, `BaseLayer`, `Layer`, `GroupLayer`, estratégias (`Layout`, `Content`) e `Combine`.
+  - Manter classes puramente escalares (filtros/efeitos/editações simples) com **0 código de histórico** (cobertas automaticamente por `AttrCommand` em `__setattr__`).
+  - Corrigir lacunas existentes no mesmo passo (`transform_clear`, `set_transform`, `reverse(recursive=True)` / contêiner vazio, `mask.name`).
+- [ ] **38.3. Unificação de Proxies, MRO e Ciclo de Vida Transacional**
+  - Reduzir as ~15 subclasses manuais em `src/anicrop/reactive/` para apenas **2 bases concretas**: `HistoryProxy` e `CollectionProxy(HistoryProxy)` (para dunders `__len__`, `__iter__`, `__reversed__`, `__getitem__`, `__contains__`).
+  - Resolver e cachear o `history_spec()` combinado percorrendo o **MRO** (`reversed(cls.__mro__)`), eliminando duplicação em heranças múltiplas como `GroupLayer(Container, BaseLayer)`.
+  - Gerar e cachear subclasses dinâmicas no `ProxyRegistry` (`type(f"Proxy{cls.__name__}", (base,), {})`) com registro automático nas `ABC`s ancestrais, preservando `isinstance(proxy, DomainType)` sem tabela manual nem dependência de ordem de registro.
+  - Migrar a execução para `with history.record(...)` em `GlobalHistory`, garantindo descarte seguro em exceções, rollback sob `history.disabled()` e tornando `undo_empty()` / `redo_empty()` puros (sem efeito colateral de `commit()`).
+- [ ] **38.4. Validação, Testes de Integridade e Documentação**
+  - Adicionar teste genérico validando que todas as chaves declaradas em `history_spec()` existem na respectiva classe (prevenindo chaves mortas como `"offset"`).
+  - Garantir retrocompatibilidade dos exports públicos em `anicrop.proxy` / `anicrop.reactive` (ou aliases durante transição) e validar toda a suíte existente + novos testes de regressão.
+  - Atualizar `docs/history.md`, `docs/proxy.md` e `GEMINI.md`.
+
+### 1. Diagnóstico e Problema Arquitetural
+* **Alta Fragmentação ao Plugar Novas Classes:** Hoje, integrar uma nova classe ao histórico exige alterar até 6 pontos distintos (criar `Snapshot`, criar `Command` repetindo boilerplate de `seal`/`execute`/`undo`/`has_changes`, criar subclasse de `Proxy` com 4 tabelas de strings `_ACTION_ROUTER`, `_CONTEXT_ROUTER`, `_SPECIAL_WRAPPERS` e `_extract_command_value`, registrar na ordem manual correta no `ProxyRegistry` e registrar em `ABC.register`).
+* **Roteamento Frágil por Strings e Args Posicionais:** Métodos novos são facilmente esquecidos (`transform_clear`, `set_transform`), chaves mortas passam despercebidas (`"offset"` em `ProxyMask`), e `_extract_command_value` acessando `args[0]`/`args[1]` quebra quando o usuário passa argumentos nomeados (`kwargs`).
+* **Snapshots Excessivos e Fragilidade de Ciclo de Vida:** `ProxyComposer` depende de `__del__` para selar comandos e usa `BaseLayerCommand` (tirando snapshot do `BaseLayer` inteiro — inclusive `Mask` — em um simples `rotate()`); exceções após `start_action` podem deixar comandos não-selados na pilha; `undo_empty()`/`redo_empty()` disparam `commit()` como efeito colateral.
+
+### 2. Regras de Design Consolidadas
+1. **Regra Estrita de 1 Único Método no Domínio:** O histórico **não** vaza para a implementação dos métodos de negócio e **não** cria métodos auxiliares (`_snapshot_*`, `_restore_*`) na classe de domínio. Seguindo a mesma concessão declarativa do `Cacheable.cache_state()`, a classe expõe **no máximo 1 método** (`history_spec()`).
+2. **Comandos Genéricos ou Comando Externo Dedicado:** Cada entrada do `history_spec()` associa a chave (método/atributo) a `Track(comando, politica)`, usando um dos comandos genéricos fornecidos pelo motor ou um `Command` customizado implementado fora da classe de domínio.
+3. **Zero Overhead no Modo Direto:** Em `DirectDocumentPolicy` (`history=False`), `history_spec()` nunca é invocado e o domínio opera sem nenhum proxy.
+
+### 3. Diretrizes Técnicas e Arquitetura Proposta
+
+#### 3.1. Direção Unidirecional de Dependências
+```text
+command.py (ABC Command + Comandos Genéricos + Políticas + Track)
+      ▲
+      │  (import unidirecional, zero ciclo)
+layer.py / container.py / mask.py / stack.py / transform.py / ...
+      ▲
+      │  (descobre via protocolo Trackable.history_spec() + MRO)
+reactive/ (HistoryProxy + CollectionProxy + ProxyRegistry dinâmico)
+```
+
+#### 3.2. Exemplos do Contrato Único `history_spec()`
+```python
+# Classe simples (ex: BlurFilter, EditLayer, novo BorderEffect):
+# -> 0 linhas extras; atributos públicos caem em AttrCommand automaticamente.
+
+class Mask(EditLayer, Effect):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {
+            "__setitem__": Track(SliceCommand),
+        }
+
+class NamedStack(Generic[T], ABC):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {
+            name: Track(CollectionCommand)
+            for name in (
+                "add", "append", "extend", "insert", "remove",
+                "pop", "clear", "move", "swap", "__setitem__", "__delitem__",
+            )
+        }
+
+class Composer(ABC):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        snap = FieldSnapshotCommand("_distortion", "_translation", "_region")
+        return {
+            name: Track(snap, policy=Policy.CHAIN)
+            for name in ("rotate", "scale", "translate", "add_transform", "copy_from")
+        }
+
+# Estratégias compostas (Layout, Content, Combine):
+# {"*": Track(policy=Policy.ATOMIC)}
+```
+
+#### 3.3. Geração Dinâmica de Proxies Preservando `isinstance`
+* `ProxyRegistry` mantém cache `_DYNAMIC_PROXY_CACHE: dict[type, type]`: para cada classe `DomainCls`, escolhe entre `CollectionProxy` e `HistoryProxy`, cria `type(f"Proxy{DomainCls.__name__}", (base,), {})` e registra essa classe em todas as `ABCMeta` presentes em `DomainCls.__mro__`.
+* Elimina a necessidade de manter ~15 subclasses manuais de proxy e registro manual por ordem em `reactive/__init__.py`.
+
+### 4. Pontos em Aberto para Definir antes da Implementação
+* **Mecânica exata de `Policy.CHAIN` no `Composer`:** validar como o `merge_key` por instância de `ProxyComposer` interage com `with history.atomic():` e com referências salvas em variável (`t = layer.transform; t.rotate(10); ...; t.scale(2, 2)`).
+* **Separação `BaseLayer` × `Layer`:** confirmar a granularidade dos comandos em `BaseLayer` (`GeometryCommand` para `region`/`frame`/`x`/`y`, `FieldSnapshotCommand("_mask")` para `set_mask`/`remove_mask`, `FieldSnapshotCommand("_transform")` para `transform_clear`/`set_transform`) vs `Layer` (`add_edit`).
+* **Limites de Memória do Histórico:** definir se aproveitamos esta refatoração para introduzir teto opcional (`max_steps` / `max_bytes`) em `GlobalHistory` e decidir o destino do `NdarrayToken` (`persistence/token.py`).
+
 
 
 
