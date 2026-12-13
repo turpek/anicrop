@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image as PILImage
 
 from anicrop.enums import ImageFormat
 from anicrop.image import Image
@@ -257,3 +258,120 @@ def test_vips_streaming_buffer_16bit_slicing(temp_dir: Path):
     assert sliced.dtype == np.uint16
     assert sliced.shape == (10, 10, 4)
     assert np.all(sliced == 60000)
+
+
+# ==============================================================================
+# Regressão Item (7): CMYK JPEG no PyvipsBackend e 1-2 bandas no VipsStreamingBuffer
+# ==============================================================================
+
+
+def _save_cmyk_red_jpeg(path: Path) -> Path:
+    """Cria um JPEG CMYK (4 bandas) vermelho solido (C=0, M=255, Y=255, K=0)."""
+    pil_img = PILImage.new("CMYK", (24, 24), (0, 255, 255, 0))
+    pil_img.save(path, format="JPEG", quality=95)
+    return path
+
+
+def _save_gray_png(path: Path, src_fmt: ImageFormat) -> Path:
+    """Grava um PNG de 1 ou 2 bandas (GRAY ou GRAY_ALPHA) com valores determinísticos."""
+    backend = PyvipsBackend()
+    data = np.full((20, 30, src_fmt.channels), 120, dtype=np.uint8)
+    if src_fmt == ImageFormat.GRAY_ALPHA:
+        data[..., 1] = 200
+    backend.write(path, data, format=src_fmt)
+    return path
+
+
+def test_vips_read_cmyk_jpeg_auto_detect_converts_to_rgb(temp_dir: Path):
+    """Valida que JPEG CMYK (4 bandas) em auto-detect converte para RGB em vez de RGBA transparente."""
+    cmyk_path = _save_cmyk_red_jpeg(temp_dir / "red_cmyk.jpg")
+    backend = PyvipsBackend()
+
+    data, resolved_fmt, orig_size = backend.read(cmyk_path, format=None)
+
+    assert resolved_fmt == ImageFormat.RGB
+    assert orig_size == (24, 24)
+    assert data.shape == (24, 24, 3)
+    assert int(data[12, 12, 0]) > 200
+    assert int(data[12, 12, 1]) < 50
+    assert int(data[12, 12, 2]) < 50
+
+
+def test_vips_read_cmyk_jpeg_as_rgba_has_opaque_red_pixels(temp_dir: Path):
+    """Valida que ler JPEG CMYK como RGBA converte cores para sRGB e preenche alfa opaco em 255."""
+    cmyk_path = _save_cmyk_red_jpeg(temp_dir / "red_cmyk_rgba.jpg")
+    backend = PyvipsBackend()
+
+    data, resolved_fmt, _ = backend.read(cmyk_path, format=ImageFormat.RGBA)
+
+    assert resolved_fmt == ImageFormat.RGBA
+    assert data.shape == (24, 24, 4)
+    assert int(data[12, 12, 0]) > 200
+    assert int(data[12, 12, 1]) < 50
+    assert int(data[12, 12, 2]) < 50
+    assert int(data[12, 12, 3]) == 255
+
+
+@pytest.mark.parametrize(
+    "target_fmt",
+    [
+        pytest.param(ImageFormat.RGB, id="cmyk_to_rgb"),
+        pytest.param(ImageFormat.RGBA, id="cmyk_to_rgba"),
+        pytest.param(ImageFormat.GRAY, id="cmyk_to_gray"),
+        pytest.param(ImageFormat.GRAY_ALPHA, id="cmyk_to_gray_alpha"),
+    ],
+)
+def test_vips_read_cmyk_jpeg_explicit_formats(temp_dir: Path, target_fmt: ImageFormat):
+    """Valida que ler JPEG CMYK com formato explicito retorna exatamente o numero de canais pedido."""
+    cmyk_path = _save_cmyk_red_jpeg(temp_dir / f"cmyk_{target_fmt.name}.jpg")
+    backend = PyvipsBackend()
+
+    data, resolved_fmt, _ = backend.read(cmyk_path, format=target_fmt)
+
+    assert resolved_fmt == target_fmt
+    assert data.shape == (24, 24, target_fmt.channels)
+
+
+@pytest.mark.parametrize(
+    ("src_fmt", "target_fmt", "expected_pixel"),
+    [
+        pytest.param(ImageFormat.GRAY, ImageFormat.RGBA, [120, 120, 120, 255], id="gray_to_rgba"),
+        pytest.param(ImageFormat.GRAY, ImageFormat.RGB, [120, 120, 120], id="gray_to_rgb"),
+        pytest.param(ImageFormat.GRAY, ImageFormat.GRAY_ALPHA, [120, 255], id="gray_to_gray_alpha"),
+        pytest.param(ImageFormat.GRAY, ImageFormat.GRAY, [120], id="gray_to_gray"),
+        pytest.param(ImageFormat.GRAY_ALPHA, ImageFormat.RGBA, [120, 120, 120, 200], id="ga_to_rgba"),
+        pytest.param(ImageFormat.GRAY_ALPHA, ImageFormat.RGB, [120, 120, 120], id="ga_to_rgb"),
+        pytest.param(ImageFormat.GRAY_ALPHA, ImageFormat.GRAY_ALPHA, [120, 200], id="ga_to_gray_alpha"),
+        pytest.param(ImageFormat.GRAY_ALPHA, ImageFormat.GRAY, [120], id="ga_to_gray"),
+    ],
+)
+def test_vips_streaming_buffer_handles_gray_and_gray_alpha(
+    temp_dir: Path,
+    src_fmt: ImageFormat,
+    target_fmt: ImageFormat,
+    expected_pixel: list[int],
+):
+    """Valida que VipsStreamingBuffer converte corretamente imagens de 1 e 2 bandas para qualquer formato alvo."""
+    img_path = _save_gray_png(temp_dir / f"{src_fmt.name}_{target_fmt.name}.png", src_fmt)
+
+    stream = VipsStreamingBuffer(img_path, target_format=target_fmt)
+    sliced = stream[5:15, 5:15]
+
+    assert stream.shape == (20, 30, target_fmt.channels)
+    assert sliced.shape == (10, 10, target_fmt.channels)
+    np.testing.assert_array_equal(sliced[0, 0], expected_pixel)
+
+
+def test_vips_streaming_buffer_cmyk_jpeg_as_rgba(temp_dir: Path):
+    """Valida que VipsStreamingBuffer converte JPEG CMYK para RGBA opaco com cores corretas."""
+    cmyk_path = _save_cmyk_red_jpeg(temp_dir / "stream_cmyk.jpg")
+
+    stream = VipsStreamingBuffer(cmyk_path, target_format=ImageFormat.RGBA)
+    arr = stream[...]
+
+    assert stream.shape == (24, 24, 4)
+    assert arr.shape == (24, 24, 4)
+    assert int(arr[12, 12, 0]) > 200
+    assert int(arr[12, 12, 1]) < 50
+    assert int(arr[12, 12, 2]) < 50
+    assert int(arr[12, 12, 3]) == 255
