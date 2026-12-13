@@ -92,14 +92,14 @@ def test_scratch_buffer_growth_frees_previous_mmap_buffer():
     with config(memory_threshold=1000):
         buf = ScratchBuffer()
         buf.configure((40, 40), ImageFormat.RGBA)
-        _ = buf[Region.from_size(40, 40)]
+        buf[Region.from_size(40, 40)]
         path_first = buf._image._data.file_path
 
         assert path_first is not None
         assert path_first.exists()
 
         buf.configure((80, 80), ImageFormat.RGBA)
-        _ = buf[Region.from_size(80, 80)]
+        buf[Region.from_size(80, 80)]
         path_second = buf._image._data.file_path
 
         assert not path_first.exists()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import weakref
 from pathlib import Path
 from typing import Any, Literal
@@ -84,14 +85,34 @@ class MMapBuffer(AbstractImageBuffer):
         file_path: str | Path | None = None,
         auto_remove: bool = False,
     ) -> None:
-        self._mmap = mmap_array
+        self._mmap: np.memmap | None = mmap_array
+        self._shape: tuple[int, ...] = mmap_array.shape
+        self._dtype: np.dtype = mmap_array.dtype
+        self._ndim: int = mmap_array.ndim
         self._file_path = Path(file_path) if file_path is not None else None
         self._auto_remove = auto_remove
+        self._closed = False
+        finalizer_target = getattr(mmap_array, "_mmap", None) or mmap_array
         self._finalizer = (
-            weakref.finalize(self, _cleanup_mmap_file, self._file_path, self._auto_remove)
+            weakref.finalize(
+                finalizer_target,
+                _cleanup_mmap_file,
+                self._file_path,
+                self._auto_remove,
+            )
             if self._file_path is not None and self._auto_remove
             else None
         )
+
+    @property
+    def closed(self) -> bool:
+        """Indica se este MMapBuffer já foi explicitamente fechado."""
+        return self._closed
+
+    def _require_open(self) -> np.memmap:
+        if self._closed or self._mmap is None:
+            raise ValueError("MMapBuffer já está fechado.")
+        return self._mmap
 
     @property
     def auto_remove(self) -> bool:
@@ -199,74 +220,88 @@ class MMapBuffer(AbstractImageBuffer):
 
     @property
     def shape(self) -> tuple[int, ...]:
-        return self._mmap.shape
+        return self._shape
 
     @property
     def dtype(self) -> np.dtype:
-        return self._mmap.dtype
+        return self._dtype
 
     @property
     def ndim(self) -> int:
-        return self._mmap.ndim
+        return self._ndim
 
     @property
     def __array_interface__(self) -> dict[str, Any]:
-        return self._mmap.__array_interface__
+        return self._require_open().__array_interface__
 
     def __array__(self, dtype: Any = None) -> np.ndarray:
-        return np.asarray(self._mmap, dtype=dtype)
+        return np.asarray(self._require_open(), dtype=dtype)
 
     def __eq__(self, other: Any) -> Any:
-        other_arr = other._mmap if isinstance(other, MMapBuffer) else other
-        return self._mmap == other_arr
+        other_arr = other._require_open() if isinstance(other, MMapBuffer) else other
+        return self._require_open() == other_arr
 
     def __getitem__(self, key: Any) -> np.ndarray:
-        return self._mmap[key]
+        return self._require_open()[key]
 
     def __setitem__(self, key: Any, value: Any) -> None:
-        self._mmap[key] = value
+        self._require_open()[key] = value
 
     def flush(self) -> None:
         """Sincroniza as alterações de memória para o arquivo subjacente."""
-        self._mmap.flush()
+        self._require_open().flush()
 
     def close(self) -> None:
-        """Fecha o descritor de memória mapeada se aberto e desaloca arquivo temporário."""
-        if self._finalizer is not None and self._finalizer.alive:
-            self._finalizer()
-        elif self._auto_remove and self._file_path is not None:
-            try:
-                self._file_path.unlink(missing_ok=True)
-            except Exception as exc:
-                logger.debug(
-                    "Falha ao remover arquivo de memória mapeada %s no close: %s",
-                    self._file_path,
-                    exc,
-                )
+        """Fecha o descritor de memória mapeada com segurança e desaloca o arquivo temporário.
 
-        if (
-            hasattr(self, "_mmap")
-            and hasattr(self._mmap, "_mmap")
-            and self._mmap._mmap is not None
-        ):
+        Quando existem views NumPy compartilhando o mapeamento, adia o fechamento do handle
+        e a remoção do arquivo até que a última view seja coletada (evitando SIGSEGV).
+        Quando não há referências externas, fecha o mmap antes de chamar unlink().
+        """
+        if self._closed:
+            return
+        self._closed = True
+
+        mm = self._mmap
+        self._mmap = None
+        if mm is None:
+            return
+
+        raw_mmap = getattr(mm, "_mmap", None)
+        has_external_refs = sys.getrefcount(mm) > 2 or (
+            raw_mmap is not None and sys.getrefcount(raw_mmap) > 4
+        )
+        if has_external_refs:
+            return
+
+        del mm
+        if raw_mmap is not None:
             try:
-                self._mmap._mmap.close()
+                raw_mmap.close()
             except Exception as exc:
                 logger.debug(
                     "Falha ao fechar buffer de memória mapeada subjacente: %s", exc
                 )
+            del raw_mmap
+
+        if self._finalizer is not None:
+            if self._finalizer.alive:
+                self._finalizer()
+        elif self._auto_remove and self._file_path is not None:
+            _cleanup_mmap_file(self._file_path, True)
 
     def get_lod(
         self, level: int, threshold_pixels: int | None = None
     ) -> AbstractImageBuffer:
         """Gera um nível de resolução reduzido sob demanda."""
+        mm = self._require_open()
         if level <= 0:
             return self
         factor = 2.0 ** (-level)
         new_w = max(1, int(self.width * factor))
         new_h = max(1, int(self.height * factor))
 
-        raw = np.asarray(self._mmap)
+        raw = np.asarray(mm)
         resized = cv2.resize(raw, (new_w, new_h), interpolation=cv2.INTER_AREA)
         if resized.ndim == 2 and self.ndim == 3:
             resized = resized[..., np.newaxis]

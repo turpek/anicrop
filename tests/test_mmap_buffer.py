@@ -1,10 +1,13 @@
 import gc
+import weakref
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
+import anicrop.buffer as buffer_module
 from anicrop.buffer import MMapBuffer
 from anicrop.image import Image, ImageFormat
 
@@ -189,3 +192,88 @@ def test_mmap_buffer_from_array_cleans_up_on_np_memmap_failure():
 
     assert len(created_paths) == 1
     assert not created_paths[0].exists()
+
+
+def test_mmap_buffer_close_with_shared_view_does_not_segfault_and_cleans_up_later():
+    """Valida que close() com view compartilhada nao gera segfault e remove o arquivo apos descartar views."""
+    buf = MMapBuffer.from_array(np.full((32, 32, 4), 77, dtype=np.uint8))
+    file_path = buf.file_path
+    assert file_path is not None
+
+    view = buf[...]
+    sub = view[:10, :10]
+    buf.close()
+
+    assert int(view[0, 0, 0]) == 77
+    sub[0, 0, 0] = 99
+    assert int(view[0, 0, 0]) == 99
+    assert file_path.exists()
+
+    del sub
+    del view
+    gc.collect()
+
+    assert not file_path.exists()
+
+
+def test_mmap_buffer_close_closes_mmap_before_unlinking_file(monkeypatch):
+    """Valida que close() fecha o handle mmap antes de chamar unlink() (seguranca no Windows)."""
+    mmap_was_closed_at_unlink: list[bool] = []
+    raw_ref_box: list[weakref.ReferenceType[Any]] = []
+    orig_cleanup = buffer_module._cleanup_mmap_file
+
+    def spy_cleanup(path: Path | None, auto_remove: bool) -> None:
+        raw = raw_ref_box[0]()
+        mmap_was_closed_at_unlink.append(raw is None or raw.closed)
+        orig_cleanup(path, auto_remove)
+
+    monkeypatch.setattr(buffer_module, "_cleanup_mmap_file", spy_cleanup)
+    buf = MMapBuffer.create_empty((16, 16, 4), dtype=np.uint8)
+    file_path = buf.file_path
+    assert file_path is not None
+    raw_ref_box.append(weakref.ref(buf._mmap._mmap))
+
+    buf.close()
+
+    assert mmap_was_closed_at_unlink == [True]
+    assert not file_path.exists()
+
+
+def test_mmap_buffer_access_after_close_raises_value_error():
+    """Valida que close() e idempotente e acessos posteriores ao MMapBuffer levantam ValueError."""
+    buf = MMapBuffer.create_empty((8, 8, 4), dtype=np.uint8)
+    buf.close()
+    buf.close()
+
+    assert buf.closed is True
+    assert buf.shape == (8, 8, 4)
+    assert buf.dtype == np.uint8
+    assert buf.ndim == 3
+
+    with pytest.raises(ValueError, match="fechado"):
+        _ = buf[0, 0]
+    with pytest.raises(ValueError, match="fechado"):
+        buf[0, 0] = 1
+    with pytest.raises(ValueError, match="fechado"):
+        buf.flush()
+    with pytest.raises(ValueError, match="fechado"):
+        np.asarray(buf)
+
+
+def test_mmap_buffer_gc_with_shared_view_keeps_view_alive_and_cleans_up_after():
+    """Valida que coletar MMapBuffer no GC enquanto existe view preserva o mapeamento ate a view sumir."""
+    buf = MMapBuffer.from_array(np.full((16, 16, 4), 42, dtype=np.uint8))
+    file_path = buf.file_path
+    assert file_path is not None
+
+    view = buf[...]
+    del buf
+    gc.collect()
+
+    assert int(view[0, 0, 0]) == 42
+    assert file_path.exists()
+
+    del view
+    gc.collect()
+
+    assert not file_path.exists()
