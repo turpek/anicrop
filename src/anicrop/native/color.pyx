@@ -12,9 +12,23 @@ from cython.parallel cimport prange
 # Funções Auxiliares e Tabelas Pré-Calculadas (LUT)
 # =========================================================================
 
-cdef inline uint32_t div255(uint32_t v) noexcept nogil:
-    """Divisão inteira exata por 255 usando bitshift (1 ciclo de CPU)."""
-    return (v + 1 + (v >> 8)) >> 8
+cdef inline uint32_t div255_round(uint32_t v) noexcept nogil:
+    """Divisão inteira por 255 com arredondamento para o mais próximo sem divisão de hardware."""
+    cdef uint32_t t = v + 128
+    return (t + (t >> 8)) >> 8
+
+
+cdef inline void _validate_row_contiguous_3d(
+    Py_ssize_t w,
+    Py_ssize_t ch,
+    Py_ssize_t stride_x,
+    Py_ssize_t stride_c,
+) except *:
+    """Garante que o buffer 3D uint8 seja contíguo por linha antes de aritmética direta de ponteiros."""
+    if (ch > 1 and stride_c != 1) or (w > 1 and stride_x != ch):
+        raise ValueError(
+            "Buffer 3D deve ser contíguo por linha (strides[1] == ch e strides[2] == 1)."
+        )
 
 cdef inline uint8_t clamp_u8(uint32_t v) noexcept nogil:
     return 255 if v > 255 else <uint8_t>v
@@ -45,8 +59,15 @@ _init_unpremul_lut()
 
 def rgba_to_prgba(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
     """Pré-multiplica canais RGB pelo canal alfa (RGBA -> PRGBA)."""
-    cdef int h = src.shape[0]
-    cdef int w = src.shape[1]
+    cdef int h = min(src.shape[0], dst.shape[0])
+    cdef int w = min(src.shape[1], dst.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    if src.shape[2] != 4 or dst.shape[2] != 4:
+        raise ValueError("rgba_to_prgba requer buffers de 4 canais.")
+    _validate_row_contiguous_3d(src.shape[1], src.shape[2], src.strides[1], src.strides[2])
+    _validate_row_contiguous_3d(dst.shape[1], dst.shape[2], dst.strides[1], dst.strides[2])
+
     cdef int y, x, idx
     cdef const uint8_t* s_row
     cdef uint8_t* d_row
@@ -64,16 +85,23 @@ def rgba_to_prgba(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
                 elif ae == 255:
                     (<uint32_t*>&d_row[idx])[0] = (<const uint32_t*>&s_row[idx])[0]
                 else:
-                    d_row[idx + 0] = <uint8_t>div255(s_row[idx + 0] * ae)
-                    d_row[idx + 1] = <uint8_t>div255(s_row[idx + 1] * ae)
-                    d_row[idx + 2] = <uint8_t>div255(s_row[idx + 2] * ae)
+                    d_row[idx + 0] = <uint8_t>div255_round(s_row[idx + 0] * ae)
+                    d_row[idx + 1] = <uint8_t>div255_round(s_row[idx + 1] * ae)
+                    d_row[idx + 2] = <uint8_t>div255_round(s_row[idx + 2] * ae)
                     d_row[idx + 3] = <uint8_t>ae
 
 
 def prgba_to_rgba(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
     """Desmultiplica canais RGB usando LUT de 64KB sem divisões (PRGBA -> RGBA)."""
-    cdef int h = src.shape[0]
-    cdef int w = src.shape[1]
+    cdef int h = min(src.shape[0], dst.shape[0])
+    cdef int w = min(src.shape[1], dst.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    if src.shape[2] != 4 or dst.shape[2] != 4:
+        raise ValueError("prgba_to_rgba requer buffers de 4 canais.")
+    _validate_row_contiguous_3d(src.shape[1], src.shape[2], src.strides[1], src.strides[2])
+    _validate_row_contiguous_3d(dst.shape[1], dst.shape[2], dst.strides[1], dst.strides[2])
+
     cdef int y, x, idx
     cdef const uint8_t* s_row
     cdef uint8_t* d_row
@@ -103,8 +131,15 @@ def prgba_to_rgba(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
 
 def rgb_to_rgbx(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
     """Converte RGB (3 canais) para RGBX (4 canais com padding 255)."""
-    cdef int h = src.shape[0]
-    cdef int w = src.shape[1]
+    cdef int h = min(src.shape[0], dst.shape[0])
+    cdef int w = min(src.shape[1], dst.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    if src.shape[2] != 3 or dst.shape[2] != 4:
+        raise ValueError("rgb_to_rgbx requer src de 3 canais e dst de 4 canais.")
+    _validate_row_contiguous_3d(src.shape[1], src.shape[2], src.strides[1], src.strides[2])
+    _validate_row_contiguous_3d(dst.shape[1], dst.shape[2], dst.strides[1], dst.strides[2])
+
     cdef int y, x, s_idx, d_idx
     cdef const uint8_t* s_row
     cdef uint8_t* d_row
@@ -124,8 +159,15 @@ def rgb_to_rgbx(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
 
 def rgbx_to_rgb(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
     """Descarta o canal de padding de RGBX (4 canais -> 3 canais)."""
-    cdef int h = src.shape[0]
-    cdef int w = src.shape[1]
+    cdef int h = min(src.shape[0], dst.shape[0])
+    cdef int w = min(src.shape[1], dst.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    if src.shape[2] != 4 or dst.shape[2] != 3:
+        raise ValueError("rgbx_to_rgb requer src de 4 canais e dst de 3 canais.")
+    _validate_row_contiguous_3d(src.shape[1], src.shape[2], src.strides[1], src.strides[2])
+    _validate_row_contiguous_3d(dst.shape[1], dst.shape[2], dst.strides[1], dst.strides[2])
+
     cdef int y, x, s_idx, d_idx
     cdef const uint8_t* s_row
     cdef uint8_t* d_row
@@ -144,8 +186,15 @@ def rgbx_to_rgb(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
 
 def prgba_to_rgb(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
     """Desmultiplica PRGBA diretamente para RGB (4 canais -> 3 canais)."""
-    cdef int h = src.shape[0]
-    cdef int w = src.shape[1]
+    cdef int h = min(src.shape[0], dst.shape[0])
+    cdef int w = min(src.shape[1], dst.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    if src.shape[2] != 4 or dst.shape[2] != 3:
+        raise ValueError("prgba_to_rgb requer src de 4 canais e dst de 3 canais.")
+    _validate_row_contiguous_3d(src.shape[1], src.shape[2], src.strides[1], src.strides[2])
+    _validate_row_contiguous_3d(dst.shape[1], dst.shape[2], dst.strides[1], dst.strides[2])
+
     cdef int y, x, s_idx, d_idx
     cdef const uint8_t* s_row
     cdef uint8_t* d_row
@@ -175,8 +224,15 @@ def prgba_to_rgb(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
 
 def prgba_to_rgbx(uint8_t[:, :, :] src, uint8_t[:, :, :] dst):
     """Desmultiplica PRGBA diretamente para RGBX (4 canais -> 4 canais)."""
-    cdef int h = src.shape[0]
-    cdef int w = src.shape[1]
+    cdef int h = min(src.shape[0], dst.shape[0])
+    cdef int w = min(src.shape[1], dst.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    if src.shape[2] != 4 or dst.shape[2] != 4:
+        raise ValueError("prgba_to_rgbx requer buffers de 4 canais.")
+    _validate_row_contiguous_3d(src.shape[1], src.shape[2], src.strides[1], src.strides[2])
+    _validate_row_contiguous_3d(dst.shape[1], dst.shape[2], dst.strides[1], dst.strides[2])
+
     cdef int y, x, idx
     cdef const uint8_t* s_row
     cdef uint8_t* d_row

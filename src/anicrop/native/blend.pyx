@@ -47,8 +47,23 @@ cdef inline uint32_t div255(uint32_t v) noexcept nogil:
     return (v + 1 + (v >> 8)) >> 8
 
 cdef inline uint32_t div255_round(uint32_t v) noexcept nogil:
-    """Divisão inteira por 255 com arredondamento para o mais próximo."""
-    return (v + 127) / 255
+    """Divisão inteira por 255 com arredondamento para o mais próximo sem divisão de hardware."""
+    cdef uint32_t t = v + 128
+    return (t + (t >> 8)) >> 8
+
+
+cdef inline void _validate_row_contiguous_3d(
+    Py_ssize_t w,
+    Py_ssize_t ch,
+    Py_ssize_t stride_x,
+    Py_ssize_t stride_c,
+    Py_ssize_t itemsize,
+) except *:
+    """Garante que o buffer 3D seja contíguo por linha antes de aritmética direta de ponteiros."""
+    if (ch > 1 and stride_c != itemsize) or (w > 1 and stride_x != ch * itemsize):
+        raise ValueError(
+            "Buffer 3D deve ser contíguo por linha (strides[1] == ch * itemsize e strides[2] == itemsize)."
+        )
 
 cdef inline uint8_t rgb_to_gray_u8(uint8_t r, uint8_t g, uint8_t b) noexcept nogil:
     # ITU-R BT.601: 0.299 * R + 0.587 * G + 0.114 * B
@@ -108,6 +123,8 @@ cdef void _blend_normal_u8(
 ) noexcept nogil:
     cdef int h = min(base.shape[0], edit.shape[0])
     cdef int w = min(base.shape[1], edit.shape[1])
+    if h <= 0 or w <= 0:
+        return
     cdef int b_ch = base.shape[2]
     cdef int e_ch = edit.shape[2]
 
@@ -116,9 +133,11 @@ cdef void _blend_normal_u8(
     cdef int b_colors = 1 if (b_ch == 1 or b_ch == 2) else 3
     cdef int e_colors = 1 if (e_ch == 1 or e_ch == 2) else 3
 
-    cdef uint32_t op_256 = <uint32_t>(opacity * 256.0)
-    if op_256 > 256:
-        op_256 = 256
+    cdef uint32_t op_u8 = <uint32_t>roundf(opacity * 255.0) if opacity < 1.0 else 255
+    if op_u8 > 255:
+        op_u8 = 255
+    if op_u8 == 0:
+        return
 
     cdef int y, x, b_idx, e_idx
     cdef uint8_t* b_row
@@ -128,19 +147,20 @@ cdef void _blend_normal_u8(
 
     # Fast-Path 1: RGB -> RGB (Sem Alfa)
     if b_ch == 3 and e_ch == 3:
-        if op_256 >= 256:
+        if op_u8 >= 255:
             for y in prange(h, schedule='static'):
                 memcpy(&base[y, 0, 0], &edit[y, 0, 0], w * 3)
         else:
+            inv_ae = 255 - op_u8
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
                 for x in range(w * 3):
-                    b_row[x] = <uint8_t>div255(e_row[x] * op_256 + b_row[x] * (256 - op_256))
+                    b_row[x] = <uint8_t>div255_round(e_row[x] * op_u8 + b_row[x] * inv_ae)
 
     # Fast-Path 2: RGB -> RGBA (Opaco sobre buffer RGBA)
     elif b_ch == 4 and e_ch == 3:
-        if op_256 >= 256:
+        if op_u8 >= 255:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -152,6 +172,7 @@ cdef void _blend_normal_u8(
                     b_row[b_idx + 2] = e_row[e_idx + 2]
                     b_row[b_idx + 3] = 255
         else:
+            inv_ae = 255 - op_u8
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -159,16 +180,17 @@ cdef void _blend_normal_u8(
                     b_idx = x << 2
                     e_idx = x * 3
                     ab = b_row[b_idx + 3]
-                    inv_ae = 255 - op_256
-                    term_b = div255(ab * inv_ae)
-                    out_a = op_256 + term_b
+                    term_b = div255_round(ab * inv_ae)
+                    out_a = op_u8 + term_b
                     if out_a == 0:
                         b_row[b_idx + 3] = 0
                         continue
+                    if out_a > 255:
+                        out_a = 255
                     rcp_out_a = RCP_Q16[out_a]
-                    b_row[b_idx + 0] = <uint8_t>(((e_row[e_idx + 0] * op_256 + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
-                    b_row[b_idx + 1] = <uint8_t>(((e_row[e_idx + 1] * op_256 + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
-                    b_row[b_idx + 2] = <uint8_t>(((e_row[e_idx + 2] * op_256 + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
+                    b_row[b_idx + 0] = clamp_u8(((e_row[e_idx + 0] * op_u8 + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
+                    b_row[b_idx + 1] = clamp_u8(((e_row[e_idx + 1] * op_u8 + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
+                    b_row[b_idx + 2] = clamp_u8(((e_row[e_idx + 2] * op_u8 + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
                     b_row[b_idx + 3] = <uint8_t>out_a
 
     # Fast-Path 3: RGBA -> RGB (Com Alfa sobre Fundo Opaco)
@@ -182,7 +204,7 @@ cdef void _blend_normal_u8(
                 ae_raw = e_row[e_idx + 3]
                 if ae_raw == 0:
                     continue
-                ae = div255(ae_raw * op_256) if op_256 < 256 else ae_raw
+                ae = div255_round(ae_raw * op_u8) if op_u8 < 255 else ae_raw
                 if ae == 0:
                     continue
                 if ae == 255:
@@ -191,9 +213,9 @@ cdef void _blend_normal_u8(
                     b_row[b_idx + 2] = e_row[e_idx + 2]
                 else:
                     inv_ae = 255 - ae
-                    b_row[b_idx + 0] = <uint8_t>div255(e_row[e_idx + 0] * ae + b_row[b_idx + 0] * inv_ae)
-                    b_row[b_idx + 1] = <uint8_t>div255(e_row[e_idx + 1] * ae + b_row[b_idx + 1] * inv_ae)
-                    b_row[b_idx + 2] = <uint8_t>div255(e_row[e_idx + 2] * ae + b_row[b_idx + 2] * inv_ae)
+                    b_row[b_idx + 0] = <uint8_t>div255_round(e_row[e_idx + 0] * ae + b_row[b_idx + 0] * inv_ae)
+                    b_row[b_idx + 1] = <uint8_t>div255_round(e_row[e_idx + 1] * ae + b_row[b_idx + 1] * inv_ae)
+                    b_row[b_idx + 2] = <uint8_t>div255_round(e_row[e_idx + 2] * ae + b_row[b_idx + 2] * inv_ae)
 
     # Fast-Path 4: RGBA -> RGBA
     elif b_ch == 4 and e_ch == 4:
@@ -208,7 +230,7 @@ cdef void _blend_normal_u8(
                 if ae_raw == 0:
                     continue
 
-                ae = div255(ae_raw * op_256) if op_256 < 256 else ae_raw
+                ae = div255_round(ae_raw * op_u8) if op_u8 < 255 else ae_raw
                 if ae == 0:
                     continue
 
@@ -218,17 +240,19 @@ cdef void _blend_normal_u8(
 
                 ab = b_row[b_idx + 3]
                 inv_ae = 255 - ae
-                term_b = div255(ab * inv_ae)
+                term_b = div255_round(ab * inv_ae)
                 out_a = ae + term_b
                 if out_a == 0:
                     b_row[b_idx + 3] = 0
                     continue
+                if out_a > 255:
+                    out_a = 255
 
                 rcp_out_a = RCP_Q16[out_a]
 
-                b_row[b_idx + 0] = <uint8_t>(((e_row[e_idx + 0] * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
-                b_row[b_idx + 1] = <uint8_t>(((e_row[e_idx + 1] * ae + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
-                b_row[b_idx + 2] = <uint8_t>(((e_row[e_idx + 2] * ae + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
+                b_row[b_idx + 0] = clamp_u8(((e_row[e_idx + 0] * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
+                b_row[b_idx + 1] = clamp_u8(((e_row[e_idx + 1] * ae + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
+                b_row[b_idx + 2] = clamp_u8(((e_row[e_idx + 2] * ae + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
                 b_row[b_idx + 3] = <uint8_t>out_a
 
     else:
@@ -244,7 +268,7 @@ cdef void _blend_normal_u8(
                 if ae_raw == 0:
                     continue
 
-                ae = div255(ae_raw * op_256) if op_256 < 256 else ae_raw
+                ae = div255_round(ae_raw * op_u8) if op_u8 < 255 else ae_raw
                 if ae == 0:
                     continue
 
@@ -264,29 +288,31 @@ cdef void _blend_normal_u8(
                 if b_has_alpha:
                     ab = b_row[b_idx + b_ch - 1]
                     inv_ae = 255 - ae
-                    term_b = div255(ab * inv_ae)
+                    term_b = div255_round(ab * inv_ae)
                     out_a = ae + term_b
                     if out_a == 0:
                         b_row[b_idx + b_ch - 1] = 0
                         continue
+                    if out_a > 255:
+                        out_a = 255
 
                     rcp_out_a = RCP_Q16[out_a]
                     if b_colors == 3:
-                        b_row[b_idx + 0] = <uint8_t>(((er * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
-                        b_row[b_idx + 1] = <uint8_t>(((eg * ae + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
-                        b_row[b_idx + 2] = <uint8_t>(((eb * ae + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
+                        b_row[b_idx + 0] = clamp_u8(((er * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
+                        b_row[b_idx + 1] = clamp_u8(((eg * ae + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
+                        b_row[b_idx + 2] = clamp_u8(((eb * ae + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
                     else:
-                        b_row[b_idx + 0] = <uint8_t>(((er * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
+                        b_row[b_idx + 0] = clamp_u8(((er * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
 
                     b_row[b_idx + b_ch - 1] = <uint8_t>out_a
                 else:
                     inv_ae = 255 - ae
                     if b_colors == 3:
-                        b_row[b_idx + 0] = <uint8_t>div255(er * ae + b_row[b_idx + 0] * inv_ae)
-                        b_row[b_idx + 1] = <uint8_t>div255(eg * ae + b_row[b_idx + 1] * inv_ae)
-                        b_row[b_idx + 2] = <uint8_t>div255(eb * ae + b_row[b_idx + 2] * inv_ae)
+                        b_row[b_idx + 0] = <uint8_t>div255_round(er * ae + b_row[b_idx + 0] * inv_ae)
+                        b_row[b_idx + 1] = <uint8_t>div255_round(eg * ae + b_row[b_idx + 1] * inv_ae)
+                        b_row[b_idx + 2] = <uint8_t>div255_round(eb * ae + b_row[b_idx + 2] * inv_ae)
                     else:
-                        b_row[b_idx + 0] = <uint8_t>div255(er * ae + b_row[b_idx + 0] * inv_ae)
+                        b_row[b_idx + 0] = <uint8_t>div255_round(er * ae + b_row[b_idx + 0] * inv_ae)
 
 
 cdef void _blend_normal_u16(
@@ -451,6 +477,15 @@ def blend_normal(
     """Implementação unificada em Cython com Fused Types, Q16, ponteiros C e OpenMP."""
     if opacity <= 0.0:
         return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or edit.shape[0] <= 0 or edit.shape[1] <= 0:
+        return
+
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], sizeof(pixel_t)
+    )
+    _validate_row_contiguous_3d(
+        edit.shape[1], edit.shape[2], edit.strides[1], edit.strides[2], sizeof(pixel_t)
+    )
 
     with nogil:
         if pixel_t is uint8_t:
@@ -904,6 +939,15 @@ def blend_multiply(
     """Implementação unificada em Cython para BlendMode.MULTIPLY com Fused Types e OpenMP."""
     if opacity <= 0.0:
         return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or edit.shape[0] <= 0 or edit.shape[1] <= 0:
+        return
+
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], sizeof(pixel_t)
+    )
+    _validate_row_contiguous_3d(
+        edit.shape[1], edit.shape[2], edit.strides[1], edit.strides[2], sizeof(pixel_t)
+    )
 
     with nogil:
         if pixel_t is uint8_t:
@@ -921,16 +965,20 @@ cdef void _blend_normal_prgba_u8(
 ) noexcept nogil:
     cdef int h = min(base.shape[0], edit.shape[0])
     cdef int w = min(base.shape[1], edit.shape[1])
-    cdef uint32_t op_256 = <uint32_t>(opacity * 256.0)
-    if op_256 > 256:
-        op_256 = 256
+    if h <= 0 or w <= 0:
+        return
+    cdef uint32_t op_u8 = <uint32_t>roundf(opacity * 255.0) if opacity < 1.0 else 255
+    if op_u8 > 255:
+        op_u8 = 255
+    if op_u8 == 0:
+        return
 
     cdef int y, x, idx
     cdef uint8_t* b_row
     cdef const uint8_t* e_row
     cdef uint32_t ae_raw, ae, inv_ae
 
-    if op_256 >= 256:
+    if op_u8 >= 255:
         # Fast-Path: Opacidade total (1.0) - Apenas 1 multiplicação/shift por canal
         for y in prange(h, schedule='static'):
             b_row = &base[y, 0, 0]
@@ -946,10 +994,10 @@ cdef void _blend_normal_prgba_u8(
                     continue
 
                 inv_ae = 255 - ae
-                b_row[idx + 0] = <uint8_t>(e_row[idx + 0] + div255(b_row[idx + 0] * inv_ae))
-                b_row[idx + 1] = <uint8_t>(e_row[idx + 1] + div255(b_row[idx + 1] * inv_ae))
-                b_row[idx + 2] = <uint8_t>(e_row[idx + 2] + div255(b_row[idx + 2] * inv_ae))
-                b_row[idx + 3] = <uint8_t>(ae + div255(b_row[idx + 3] * inv_ae))
+                b_row[idx + 0] = clamp_u8(e_row[idx + 0] + div255_round(b_row[idx + 0] * inv_ae))
+                b_row[idx + 1] = clamp_u8(e_row[idx + 1] + div255_round(b_row[idx + 1] * inv_ae))
+                b_row[idx + 2] = clamp_u8(e_row[idx + 2] + div255_round(b_row[idx + 2] * inv_ae))
+                b_row[idx + 3] = clamp_u8(ae + div255_round(b_row[idx + 3] * inv_ae))
     else:
         # Opacidade fracionária (< 1.0)
         for y in prange(h, schedule='static'):
@@ -961,15 +1009,15 @@ cdef void _blend_normal_prgba_u8(
                 if ae_raw == 0:
                     continue
 
-                ae = div255(ae_raw * op_256)
+                ae = div255_round(ae_raw * op_u8)
                 if ae == 0:
                     continue
 
                 inv_ae = 255 - ae
-                b_row[idx + 0] = <uint8_t>(div255(e_row[idx + 0] * op_256) + div255(b_row[idx + 0] * inv_ae))
-                b_row[idx + 1] = <uint8_t>(div255(e_row[idx + 1] * op_256) + div255(b_row[idx + 1] * inv_ae))
-                b_row[idx + 2] = <uint8_t>(div255(e_row[idx + 2] * op_256) + div255(b_row[idx + 2] * inv_ae))
-                b_row[idx + 3] = <uint8_t>(ae + div255(b_row[idx + 3] * inv_ae))
+                b_row[idx + 0] = clamp_u8(div255_round(e_row[idx + 0] * op_u8) + div255_round(b_row[idx + 0] * inv_ae))
+                b_row[idx + 1] = clamp_u8(div255_round(e_row[idx + 1] * op_u8) + div255_round(b_row[idx + 1] * inv_ae))
+                b_row[idx + 2] = clamp_u8(div255_round(e_row[idx + 2] * op_u8) + div255_round(b_row[idx + 2] * inv_ae))
+                b_row[idx + 3] = clamp_u8(ae + div255_round(b_row[idx + 3] * inv_ae))
 
 
 cdef void _blend_prgba_over_opaque_u8(
@@ -979,10 +1027,14 @@ cdef void _blend_prgba_over_opaque_u8(
 ) noexcept nogil:
     cdef int h = min(base.shape[0], edit.shape[0])
     cdef int w = min(base.shape[1], edit.shape[1])
+    if h <= 0 or w <= 0:
+        return
     cdef int b_ch = base.shape[2]
-    cdef uint32_t op_256 = <uint32_t>(opacity * 256.0)
-    if op_256 > 256:
-        op_256 = 256
+    cdef uint32_t op_u8 = <uint32_t>roundf(opacity * 255.0) if opacity < 1.0 else 255
+    if op_u8 > 255:
+        op_u8 = 255
+    if op_u8 == 0:
+        return
 
     cdef int y, x, idx, b_idx, e_idx
     cdef uint8_t* b_row
@@ -990,7 +1042,7 @@ cdef void _blend_prgba_over_opaque_u8(
     cdef uint32_t ae_raw, ae, inv_ae
 
     if b_ch == 4:
-        if op_256 >= 256:
+        if op_u8 >= 255:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -1008,9 +1060,9 @@ cdef void _blend_prgba_over_opaque_u8(
                         continue
 
                     inv_ae = 255 - ae
-                    b_row[idx + 0] = <uint8_t>(e_row[idx + 0] + div255(b_row[idx + 0] * inv_ae))
-                    b_row[idx + 1] = <uint8_t>(e_row[idx + 1] + div255(b_row[idx + 1] * inv_ae))
-                    b_row[idx + 2] = <uint8_t>(e_row[idx + 2] + div255(b_row[idx + 2] * inv_ae))
+                    b_row[idx + 0] = clamp_u8(e_row[idx + 0] + div255_round(b_row[idx + 0] * inv_ae))
+                    b_row[idx + 1] = clamp_u8(e_row[idx + 1] + div255_round(b_row[idx + 1] * inv_ae))
+                    b_row[idx + 2] = clamp_u8(e_row[idx + 2] + div255_round(b_row[idx + 2] * inv_ae))
                     b_row[idx + 3] = 255
         else:
             for y in prange(h, schedule='static'):
@@ -1022,17 +1074,17 @@ cdef void _blend_prgba_over_opaque_u8(
                     if ae_raw == 0:
                         continue
 
-                    ae = div255(ae_raw * op_256)
+                    ae = div255_round(ae_raw * op_u8)
                     if ae == 0:
                         continue
 
                     inv_ae = 255 - ae
-                    b_row[idx + 0] = <uint8_t>(div255(e_row[idx + 0] * op_256) + div255(b_row[idx + 0] * inv_ae))
-                    b_row[idx + 1] = <uint8_t>(div255(e_row[idx + 1] * op_256) + div255(b_row[idx + 1] * inv_ae))
-                    b_row[idx + 2] = <uint8_t>(div255(e_row[idx + 2] * op_256) + div255(b_row[idx + 2] * inv_ae))
+                    b_row[idx + 0] = clamp_u8(div255_round(e_row[idx + 0] * op_u8) + div255_round(b_row[idx + 0] * inv_ae))
+                    b_row[idx + 1] = clamp_u8(div255_round(e_row[idx + 1] * op_u8) + div255_round(b_row[idx + 1] * inv_ae))
+                    b_row[idx + 2] = clamp_u8(div255_round(e_row[idx + 2] * op_u8) + div255_round(b_row[idx + 2] * inv_ae))
                     b_row[idx + 3] = 255
     elif b_ch == 3:
-        if op_256 >= 256:
+        if op_u8 >= 255:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -1050,9 +1102,9 @@ cdef void _blend_prgba_over_opaque_u8(
                         continue
 
                     inv_ae = 255 - ae
-                    b_row[b_idx + 0] = <uint8_t>(e_row[e_idx + 0] + div255(b_row[b_idx + 0] * inv_ae))
-                    b_row[b_idx + 1] = <uint8_t>(e_row[e_idx + 1] + div255(b_row[b_idx + 1] * inv_ae))
-                    b_row[b_idx + 2] = <uint8_t>(e_row[e_idx + 2] + div255(b_row[b_idx + 2] * inv_ae))
+                    b_row[b_idx + 0] = clamp_u8(e_row[e_idx + 0] + div255_round(b_row[b_idx + 0] * inv_ae))
+                    b_row[b_idx + 1] = clamp_u8(e_row[e_idx + 1] + div255_round(b_row[b_idx + 1] * inv_ae))
+                    b_row[b_idx + 2] = clamp_u8(e_row[e_idx + 2] + div255_round(b_row[b_idx + 2] * inv_ae))
         else:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
@@ -1064,14 +1116,14 @@ cdef void _blend_prgba_over_opaque_u8(
                     if ae_raw == 0:
                         continue
 
-                    ae = div255(ae_raw * op_256)
+                    ae = div255_round(ae_raw * op_u8)
                     if ae == 0:
                         continue
 
                     inv_ae = 255 - ae
-                    b_row[b_idx + 0] = <uint8_t>(div255(e_row[e_idx + 0] * op_256) + div255(b_row[b_idx + 0] * inv_ae))
-                    b_row[b_idx + 1] = <uint8_t>(div255(e_row[e_idx + 1] * op_256) + div255(b_row[b_idx + 1] * inv_ae))
-                    b_row[b_idx + 2] = <uint8_t>(div255(e_row[e_idx + 2] * op_256) + div255(b_row[b_idx + 2] * inv_ae))
+                    b_row[b_idx + 0] = clamp_u8(div255_round(e_row[e_idx + 0] * op_u8) + div255_round(b_row[b_idx + 0] * inv_ae))
+                    b_row[b_idx + 1] = clamp_u8(div255_round(e_row[e_idx + 1] * op_u8) + div255_round(b_row[b_idx + 1] * inv_ae))
+                    b_row[b_idx + 2] = clamp_u8(div255_round(e_row[e_idx + 2] * op_u8) + div255_round(b_row[b_idx + 2] * inv_ae))
 
 
 def blend_normal_prgba(
@@ -1082,6 +1134,16 @@ def blend_normal_prgba(
     """Kernel Cython ultra-rápido para mesclagem de PRGBA sobre PRGBA."""
     if opacity <= 0.0:
         return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or edit.shape[0] <= 0 or edit.shape[1] <= 0:
+        return
+    if base.shape[2] != 4 or edit.shape[2] != 4:
+        raise ValueError("blend_normal_prgba requer buffers de 4 canais (PRGBA).")
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], 1
+    )
+    _validate_row_contiguous_3d(
+        edit.shape[1], edit.shape[2], edit.strides[1], edit.strides[2], 1
+    )
     with nogil:
         _blend_normal_prgba_u8(base, edit, opacity)
 
@@ -1094,6 +1156,16 @@ def blend_prgba_over_opaque(
     """Kernel Cython ultra-rápido para mesclagem de PRGBA sobre fundos opacos (RGB/RGBX)."""
     if opacity <= 0.0:
         return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or edit.shape[0] <= 0 or edit.shape[1] <= 0:
+        return
+    if base.shape[2] not in (3, 4) or edit.shape[2] != 4:
+        raise ValueError("blend_prgba_over_opaque requer base RGB/RGBX e edit PRGBA.")
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], 1
+    )
+    _validate_row_contiguous_3d(
+        edit.shape[1], edit.shape[2], edit.strides[1], edit.strides[2], 1
+    )
     with nogil:
         _blend_prgba_over_opaque_u8(base, edit, opacity)
 
@@ -1209,6 +1281,14 @@ def blend_normal_linear(
     """Implementação em Cython de blend normal linear com LUT sRGB -> Linear e OpenMP."""
     if opacity <= 0.0:
         return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or edit.shape[0] <= 0 or edit.shape[1] <= 0:
+        return
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], 1
+    )
+    _validate_row_contiguous_3d(
+        edit.shape[1], edit.shape[2], edit.strides[1], edit.strides[2], 1
+    )
     with nogil:
         _blend_normal_linear_u8(base, edit, opacity)
 
@@ -1223,12 +1303,22 @@ def hard_masking(
     float opacity = 1.0,
     uint8_t threshold = 128,
 ):
-    """Implementação em Cython de hard masking com corte binário e OpenMP."""
+    """Implementação em Cython de hard masking com corte binário, cópia direta e OpenMP."""
     if opacity <= 0.0:
         return
 
     cdef int h = min(base.shape[0], overlay.shape[0])
     cdef int w = min(base.shape[1], overlay.shape[1])
+    if h <= 0 or w <= 0:
+        return
+
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], 1
+    )
+    _validate_row_contiguous_3d(
+        overlay.shape[1], overlay.shape[2], overlay.strides[1], overlay.strides[2], 1
+    )
+
     cdef int b_ch = base.shape[2]
     cdef int o_ch = overlay.shape[2]
 
@@ -1236,9 +1326,10 @@ def hard_masking(
     cdef bint o_has_alpha = (o_ch == 2 or o_ch == 4)
     cdef int color_channels = 1 if (o_ch == 1 or o_ch == 2) else 3
 
-    cdef uint32_t op_256 = <uint32_t>(opacity * 256.0)
-    if op_256 > 256:
-        op_256 = 256
+    cdef uint32_t op_u8_raw = <uint32_t>roundf(opacity * 255.0) if opacity < 1.0 else 255
+    if op_u8_raw > 255:
+        op_u8_raw = 255
+    cdef uint8_t alpha_out = <uint8_t>op_u8_raw
 
     cdef int y, x, c, b_idx, o_idx
     cdef uint8_t* b_row
@@ -1248,7 +1339,7 @@ def hard_masking(
     with nogil:
         # Fast-Path 1: RGBA -> RGBA
         if b_ch == 4 and o_ch == 4:
-            if op_256 >= 256:
+            if alpha_out == 255:
                 for y in prange(h, schedule='static'):
                     b_row = &base[y, 0, 0]
                     o_row = &overlay[y, 0, 0]
@@ -1268,69 +1359,38 @@ def hard_masking(
                             b_row[b_idx + 0] = o_row[o_idx + 0]
                             b_row[b_idx + 1] = o_row[o_idx + 1]
                             b_row[b_idx + 2] = o_row[o_idx + 2]
-                            b_row[b_idx + 3] = <uint8_t>div255(255 * op_256)
+                            b_row[b_idx + 3] = alpha_out
 
-        # Fast-Path 2: RGB -> RGB
+        # Fast-Path 2: RGB -> RGB (cópia direta sem mistura)
         elif b_ch == 3 and o_ch == 3:
-            if op_256 >= 256:
-                for y in prange(h, schedule='static'):
-                    memcpy(&base[y, 0, 0], &overlay[y, 0, 0], w * 3)
-            else:
-                for y in prange(h, schedule='static'):
-                    b_row = &base[y, 0, 0]
-                    o_row = &overlay[y, 0, 0]
-                    for x in range(w * 3):
-                        b_row[x] = <uint8_t>div255(o_row[x] * op_256 + b_row[x] * (256 - op_256))
+            for y in prange(h, schedule='static'):
+                memcpy(&base[y, 0, 0], &overlay[y, 0, 0], w * 3)
 
         # Fast-Path 3: RGB -> RGBA
         elif b_ch == 4 and o_ch == 3:
-            if op_256 >= 256:
-                for y in prange(h, schedule='static'):
-                    b_row = &base[y, 0, 0]
-                    o_row = &overlay[y, 0, 0]
-                    for x in range(w):
-                        b_idx = x << 2
-                        o_idx = x * 3
-                        b_row[b_idx + 0] = o_row[o_idx + 0]
-                        b_row[b_idx + 1] = o_row[o_idx + 1]
-                        b_row[b_idx + 2] = o_row[o_idx + 2]
-                        b_row[b_idx + 3] = 255
-            else:
-                for y in prange(h, schedule='static'):
-                    b_row = &base[y, 0, 0]
-                    o_row = &overlay[y, 0, 0]
-                    for x in range(w):
-                        b_idx = x << 2
-                        o_idx = x * 3
-                        b_row[b_idx + 0] = o_row[o_idx + 0]
-                        b_row[b_idx + 1] = o_row[o_idx + 1]
-                        b_row[b_idx + 2] = o_row[o_idx + 2]
-                        b_row[b_idx + 3] = <uint8_t>div255(255 * op_256)
+            for y in prange(h, schedule='static'):
+                b_row = &base[y, 0, 0]
+                o_row = &overlay[y, 0, 0]
+                for x in range(w):
+                    b_idx = x << 2
+                    o_idx = x * 3
+                    b_row[b_idx + 0] = o_row[o_idx + 0]
+                    b_row[b_idx + 1] = o_row[o_idx + 1]
+                    b_row[b_idx + 2] = o_row[o_idx + 2]
+                    b_row[b_idx + 3] = alpha_out
 
-        # Fast-Path 4: RGBA -> RGB
+        # Fast-Path 4: RGBA -> RGB (cópia direta onde alpha >= threshold)
         elif b_ch == 3 and o_ch == 4:
-            if op_256 >= 256:
-                for y in prange(h, schedule='static'):
-                    b_row = &base[y, 0, 0]
-                    o_row = &overlay[y, 0, 0]
-                    for x in range(w):
-                        b_idx = x * 3
-                        o_idx = x << 2
-                        if o_row[o_idx + 3] >= threshold:
-                            b_row[b_idx + 0] = o_row[o_idx + 0]
-                            b_row[b_idx + 1] = o_row[o_idx + 1]
-                            b_row[b_idx + 2] = o_row[o_idx + 2]
-            else:
-                for y in prange(h, schedule='static'):
-                    b_row = &base[y, 0, 0]
-                    o_row = &overlay[y, 0, 0]
-                    for x in range(w):
-                        b_idx = x * 3
-                        o_idx = x << 2
-                        if o_row[o_idx + 3] >= threshold:
-                            b_row[b_idx + 0] = <uint8_t>div255(o_row[o_idx + 0] * op_256 + b_row[b_idx + 0] * (256 - op_256))
-                            b_row[b_idx + 1] = <uint8_t>div255(o_row[o_idx + 1] * op_256 + b_row[b_idx + 1] * (256 - op_256))
-                            b_row[b_idx + 2] = <uint8_t>div255(o_row[o_idx + 2] * op_256 + b_row[b_idx + 2] * (256 - op_256))
+            for y in prange(h, schedule='static'):
+                b_row = &base[y, 0, 0]
+                o_row = &overlay[y, 0, 0]
+                for x in range(w):
+                    b_idx = x * 3
+                    o_idx = x << 2
+                    if o_row[o_idx + 3] >= threshold:
+                        b_row[b_idx + 0] = o_row[o_idx + 0]
+                        b_row[b_idx + 1] = o_row[o_idx + 1]
+                        b_row[b_idx + 2] = o_row[o_idx + 2]
 
         else:
             # Caminho geral cobrindo Grayscale e Gray-Alpha
@@ -1339,11 +1399,7 @@ def hard_masking(
                 o_row = &overlay[y, 0, 0]
 
                 if not o_has_alpha and not b_has_alpha and b_ch == o_ch:
-                    if op_256 >= 256:
-                        memcpy(b_row, o_row, w * b_ch)
-                    else:
-                        for x in range(w * b_ch):
-                            b_row[x] = <uint8_t>div255(o_row[x] * op_256 + b_row[x] * (256 - op_256))
+                    memcpy(b_row, o_row, w * b_ch)
                 elif o_has_alpha:
                     for x in range(w):
                         b_idx = x * b_ch
@@ -1351,25 +1407,17 @@ def hard_masking(
                         o_alpha = o_row[o_idx + o_ch - 1]
                         if o_alpha >= threshold:
                             for c in range(color_channels):
-                                if op_256 >= 256 or not b_has_alpha:
-                                    b_row[b_idx + c] = o_row[o_idx + c]
-                                else:
-                                    b_row[b_idx + c] = <uint8_t>div255(o_row[o_idx + c] * op_256 + b_row[b_idx + c] * (256 - op_256))
-
+                                b_row[b_idx + c] = o_row[o_idx + c]
                             if b_has_alpha:
-                                b_row[b_idx + b_ch - 1] = 255 if op_256 >= 256 else <uint8_t>div255(255 * op_256)
+                                b_row[b_idx + b_ch - 1] = alpha_out
                 else:
                     for x in range(w):
                         b_idx = x * b_ch
                         o_idx = x * o_ch
                         for c in range(color_channels):
-                            if op_256 >= 256 or not b_has_alpha:
-                                b_row[b_idx + c] = o_row[o_idx + c]
-                            else:
-                                b_row[b_idx + c] = <uint8_t>div255(o_row[o_idx + c] * op_256 + b_row[b_idx + c] * (256 - op_256))
-
+                            b_row[b_idx + c] = o_row[o_idx + c]
                         if b_has_alpha:
-                            b_row[b_idx + b_ch - 1] = 255 if op_256 >= 256 else <uint8_t>div255(255 * op_256)
+                            b_row[b_idx + b_ch - 1] = alpha_out
 
 
 # =========================================================================
@@ -1633,6 +1681,15 @@ def solid_fill(
     """Implementação em Cython de solid_fill com Fused Types (u8, u16, f32) e OpenMP."""
     if opacity <= 0.0:
         return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or overlay.shape[0] <= 0 or overlay.shape[1] <= 0:
+        return
+
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], sizeof(pixel_t)
+    )
+    _validate_row_contiguous_3d(
+        overlay.shape[1], overlay.shape[2], overlay.strides[1], overlay.strides[2], sizeof(pixel_t)
+    )
 
     cdef uint16_t th_u16 = <uint16_t>(<uint32_t>threshold * 257)
     cdef float th_f32 = <float>threshold / 255.0
@@ -1713,14 +1770,19 @@ def min_pool_alpha(
         alloc_y = True
 
     cdef const uint8_t* p
-    cdef const uint8_t* p_end
+    cdef bint dst_row_contiguous = (dst_w <= 1 or dst.strides[1] == 1)
 
     try:
         with nogil:
             # Fast-Path: Formatos sem canal Alfa (RGB / Grayscale) são 100% opacos por definição
             if ch == 1 or ch == 3:
-                for dy in range(dst_h):
-                    memset(&dst[dy, 0], 255, dst_w)
+                if dst_row_contiguous:
+                    for dy in range(dst_h):
+                        memset(&dst[dy, 0], 255, dst_w)
+                else:
+                    for dy in range(dst_h):
+                        for dx in range(dst_w):
+                            dst[dy, dx] = 255
             else:
                 # Precomputa limites verticais (Y)
                 for dy in range(dst_h):
@@ -1744,7 +1806,7 @@ def min_pool_alpha(
                     x_start_lut[dx] = x_start
                     x_end_lut[dx] = x_end
 
-                # Varredura 2D com ponteiros diretos e Early-Exit
+                # Varredura 2D com ponteiros diretos (seguro para strides positivos, negativos ou zero)
                 for dy in range(dst_h):
                     y_start = y_start_lut[dy]
                     y_end = y_end_lut[dy]
@@ -1757,10 +1819,10 @@ def min_pool_alpha(
                         for sy in range(y_start, y_end):
                             row_ptr = src_alpha_base + sy * stride_y
                             p = row_ptr + x_start * stride_x
-                            p_end = row_ptr + x_end * stride_x
-                            while p < p_end:
-                                if p[0] < min_v:
-                                    min_v = p[0]
+                            for sx in range(x_start, x_end):
+                                val = p[0]
+                                if val < min_v:
+                                    min_v = val
                                     if min_v == 0:
                                         break
                                 p += stride_x

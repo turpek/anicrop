@@ -17,6 +17,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _is_row_contiguous(arr: np.ndarray) -> bool:
+    """Retorna True se cada linha de um array 3D for contígua em memória."""
+    if arr.ndim != 3:
+        return False
+    itemsize = arr.itemsize
+    w, ch = arr.shape[1], arr.shape[2]
+    return (ch <= 1 or arr.strides[2] == itemsize) and (
+        w <= 1 or arr.strides[1] == ch * itemsize
+    )
+
+
+def _ensure_row_contiguous_readonly(arr: np.ndarray) -> np.ndarray:
+    """Retorna a própria view se for contígua por linha, ou uma cópia C-contígua caso contrário."""
+    return arr if _is_row_contiguous(arr) else np.ascontiguousarray(arr)
+
+
 def harmonize_rendered_image(image: Image, target: Image) -> Image:
     """Harmoniza o espaco de cores e o dtype da imagem renderizada com o buffer de destino."""
     if not image.format.same_spaces(target.format):
@@ -165,8 +181,16 @@ def blend_normal_linear(base: Image, edit: Image, opacity: float = 1.0) -> None:
     b_view = base_arr[:h, :w]
     e_view = edit_arr[:h, :w]
 
-    if _HAS_CY_BLEND and _cy_blend_normal_linear is not None:
-        _cy_blend_normal_linear(b_view, e_view, opacity)
+    if (
+        _HAS_CY_BLEND
+        and _cy_blend_normal_linear is not None
+        and b_view.dtype == np.uint8
+        and e_view.dtype == np.uint8
+        and _is_row_contiguous(b_view)
+    ):
+        _cy_blend_normal_linear(
+            b_view, _ensure_row_contiguous_readonly(e_view), opacity
+        )
         return
 
     _blend_normal_linear_numpy(b_view, e_view, opacity)
@@ -327,8 +351,16 @@ def blend_normal(base: Image, edit: Image, opacity: float = 1.0) -> None:
 
     # Fast-paths especializados para PRGBA e RGBX
     if base.format == ImageFormat.PRGBA and edit.format == ImageFormat.PRGBA:
-        if _HAS_CY_BLEND and _cy_blend_normal_prgba is not None:
-            _cy_blend_normal_prgba(base_arr, edit_arr, opacity)
+        if (
+            _HAS_CY_BLEND
+            and _cy_blend_normal_prgba is not None
+            and b_view.dtype == np.uint8
+            and e_view.dtype == np.uint8
+            and _is_row_contiguous(b_view)
+        ):
+            _cy_blend_normal_prgba(
+                b_view, _ensure_row_contiguous_readonly(e_view), opacity
+            )
             return
         _blend_normal_prgba_numpy(b_view, e_view, opacity)
         return
@@ -336,15 +368,23 @@ def blend_normal(base: Image, edit: Image, opacity: float = 1.0) -> None:
         base.format in (ImageFormat.RGB, ImageFormat.RGBX)
         and edit.format == ImageFormat.PRGBA
     ):
-        if _HAS_CY_BLEND and _cy_blend_prgba_over_opaque is not None:
-            _cy_blend_prgba_over_opaque(base_arr, edit_arr, opacity)
+        if (
+            _HAS_CY_BLEND
+            and _cy_blend_prgba_over_opaque is not None
+            and b_view.dtype == np.uint8
+            and e_view.dtype == np.uint8
+            and _is_row_contiguous(b_view)
+        ):
+            _cy_blend_prgba_over_opaque(
+                b_view, _ensure_row_contiguous_readonly(e_view), opacity
+            )
             return
         _blend_prgba_over_opaque_numpy(b_view, e_view, opacity)
         return
 
-    if _HAS_CY_BLEND and _cy_blend_normal is not None:
+    if _HAS_CY_BLEND and _cy_blend_normal is not None and _is_row_contiguous(b_view):
         try:
-            _cy_blend_normal(base_arr, edit_arr, opacity)
+            _cy_blend_normal(b_view, _ensure_row_contiguous_readonly(e_view), opacity)
             return
         except (TypeError, ValueError) as e:
             if os.environ.get("ANICROP_REQUIRE_NATIVE") == "1":
@@ -465,9 +505,21 @@ def hard_masking(base: Image, overlay: Image, opacity: float = 1.0) -> Image:
         )
 
     th = config.hard_mask_threshold
+    b_arr = base[...]
+    o_arr = overlay[...]
+    h = min(b_arr.shape[0], o_arr.shape[0])
+    w = min(b_arr.shape[1], o_arr.shape[1])
+    b_view = b_arr[:h, :w]
+    o_view = o_arr[:h, :w]
 
-    if _HAS_CY_BLEND and _cy_hard_masking is not None and base.dtype == np.uint8:
-        _cy_hard_masking(base[...], overlay[...], opacity, th)
+    if (
+        _HAS_CY_BLEND
+        and _cy_hard_masking is not None
+        and base.dtype == np.uint8
+        and overlay.dtype == np.uint8
+        and _is_row_contiguous(b_view)
+    ):
+        _cy_hard_masking(b_view, _ensure_row_contiguous_readonly(o_view), opacity, th)
         return base
 
     return _hard_masking_numpy(base, overlay, opacity, th)
@@ -555,10 +607,21 @@ def solid_fill(base: Image, overlay: Image, opacity: float = 1.0) -> Image:
         )
 
     th = config.solid_fill_threshold
+    b_arr = base[...]
+    o_arr = overlay[...]
+    h = min(b_arr.shape[0], o_arr.shape[0])
+    w = min(b_arr.shape[1], o_arr.shape[1])
+    b_view = b_arr[:h, :w]
+    o_view = o_arr[:h, :w]
 
-    if _HAS_CY_BLEND and _cy_solid_fill is not None:
-        _cy_solid_fill(base[...], overlay[...], opacity, th)
-        return base
+    if _HAS_CY_BLEND and _cy_solid_fill is not None and _is_row_contiguous(b_view):
+        try:
+            _cy_solid_fill(b_view, _ensure_row_contiguous_readonly(o_view), opacity, th)
+            return base
+        except (TypeError, ValueError) as e:
+            if os.environ.get("ANICROP_REQUIRE_NATIVE") == "1":
+                raise
+            logger.debug("Fallback para NumPy em solid_fill: %s", e)
 
     return _solid_fill_numpy(base, overlay, opacity, th)
 
@@ -677,9 +740,11 @@ def blend_multiply(base: Image, overlay: Image, opacity: float = 1.0) -> Image:
     b_view = base_arr[:h, :w]
     o_view = overlay_arr[:h, :w]
 
-    if _HAS_CY_BLEND and _cy_blend_multiply is not None:
+    if _HAS_CY_BLEND and _cy_blend_multiply is not None and _is_row_contiguous(b_view):
         try:
-            _cy_blend_multiply(b_view, o_view, opacity)
+            _cy_blend_multiply(
+                b_view, _ensure_row_contiguous_readonly(o_view), opacity
+            )
             return base
         except (TypeError, ValueError) as e:
             if os.environ.get("ANICROP_REQUIRE_NATIVE") == "1":
