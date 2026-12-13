@@ -272,7 +272,7 @@ class BaseLayer(AbstractBaseLayer):
         """Indica se a camada deve ser processada no pipeline de renderização."""
         if not (self.visible and self.opacity > 0.0):
             return False
-        if self._mask is not None and self._mask.visible:
+        if self._mask is not None and self._mask.visible and not self._mask.invert:
             m_global = mat_global(self)
             if not self.global_region.overlaps(self._mask.projected_region(m_global)):
                 return False

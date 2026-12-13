@@ -34,7 +34,7 @@ class Mask(EditLayer, Effect):
         return self.__class__(
             self._image,
             self.region,
-            self.local_matrix.copy(),
+            self._matrix.copy(),
             invert=self.invert,
             visible=self.visible,
             name=self.name,

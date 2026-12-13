@@ -112,7 +112,7 @@ class BaseFrame(ABC):
                 return view_region & surface_region
             return None
 
-        if mask is not None and mask.visible:
+        if mask is not None and mask.visible and not mask.invert:
             projected_box = mask.projected_region(matrix)
             if surface_region.overlaps(projected_box):
                 return projected_box & surface_region

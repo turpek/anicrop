@@ -159,3 +159,48 @@ def test_layer_is_renderable_with_mask():
     # Substitui por máscara com overlap (em 0, 0)
     layer.set_mask(Image(mask_data, ImageFormat.GRAY), Region.from_rect(0, 0, 50, 50))
     assert layer.is_renderable is True
+
+
+def test_render_layer_with_localized_inverted_mask_preserves_outer_area():
+    """Valida que mascara localizada invert=True recorta apenas sua regiao e preserva todo o entorno."""
+    canvas = Canvas.from_size(100, 100)
+    layer = make_solid_layer(100, 100, color=(0, 200, 100, 255))
+
+    mask_data = np.full((40, 40, 1), 255, dtype=np.uint8)
+    layer.set_mask(
+        Image(mask_data, ImageFormat.GRAY),
+        Region.from_rect(30, 30, 40, 40),
+        invert=True,
+    )
+
+    renderer = CanvasRender()
+    result = renderer.render_scene([layer], canvas)
+
+    np.testing.assert_array_equal(result[30:70, 30:70, -1], 0)
+    np.testing.assert_array_equal(result[:30, :, -1], 255)
+    np.testing.assert_array_equal(result[70:, :, -1], 255)
+    np.testing.assert_array_equal(result[:, :30, -1], 255)
+    np.testing.assert_array_equal(result[:, 70:, -1], 255)
+
+
+def test_render_layer_with_disjoint_inverted_mask_stays_fully_visible():
+    """Valida que mascara invert=True fora da camada mantem is_renderable=True e camada intacta."""
+    canvas = Canvas.from_size(100, 100)
+    layer = make_solid_layer(100, 100, color=(200, 50, 100, 255))
+
+    mask_data = np.full((50, 50, 1), 255, dtype=np.uint8)
+    layer.set_mask(
+        Image(mask_data, ImageFormat.GRAY),
+        Region.from_rect(200, 200, 50, 50),
+        invert=True,
+    )
+
+    assert layer.is_renderable is True
+
+    renderer = CanvasRender()
+    result = renderer.render_scene([layer], canvas)
+
+    np.testing.assert_array_equal(result[..., 0], 200)
+    np.testing.assert_array_equal(result[..., 1], 50)
+    np.testing.assert_array_equal(result[..., 2], 100)
+    np.testing.assert_array_equal(result[..., 3], 255)
