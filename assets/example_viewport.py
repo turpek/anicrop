@@ -9,13 +9,13 @@ doc = Document.open(ASSETS_DIR / "cena_final.png", name="Cena")
 
 # 2. Parâmetros da Viewport e Ponto Focal
 VIEWPORT_SIZE = (886, 688)
-FOCAL_POINT = (920, 130)  # Centro da cabeça da heroína no Canvas
-ZOOM_FACTOR = 4.10  # 410% de zoom (escala 4.1x)
+FOCAL_POINT = (905, 200)  # Centro da cabeça da heroína no Canvas
+ZOOM_FACTOR = 3.60  # 360% de zoom (escala 3.6x)
 
 # 3. Inicializa a Viewport com a dimensão solicitada observando o Canvas do documento
 viewport = Viewport(size=VIEWPORT_SIZE, canvas=doc.canvas)
 
-# 4. Aplica o Zoom de 410% (4.1x) diretamente
+# 4. Aplica o Zoom diretamente
 viewport.zoom = ZOOM_FACTOR
 
 # 5. Move a Câmera (Pan) fixando o ponto focal no centro da Viewport via .layout.pin
@@ -26,5 +26,5 @@ preview = doc.preview(viewport)
 preview.save(ASSETS_DIR / "heroina_zoom.png")
 
 print(
-    f"Preview com zoom de 410% renderizado e salvo em: {ASSETS_DIR / 'heroina_zoom.png'}"
+    f"Preview com zoom de {int(ZOOM_FACTOR * 100)}% renderizado e salvo em: {ASSETS_DIR / 'heroina_zoom.png'}"
 )

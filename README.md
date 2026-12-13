@@ -63,7 +63,7 @@ pip install -e .
 O fluxo abaixo demonstra a composição não-destrutiva de uma cena: criando o canvas a partir do background, redimensionando e ancorando elementos via `.content` e `.layout`, achatando camadas (`flatten`), aplicando enquadramento proporcional (`fit_contain`), filtros de profundidade e exportando a imagem final:
 
 ```python
-from anicrop import Document, ImageFormat, Viewer
+from anicrop import Document, ImageFormat, Viewer, Viewport
 from anicrop.content import FitContext
 from anicrop.filter import BlurFilter
 
@@ -99,7 +99,7 @@ resultado = doc.render(format=ImageFormat.RGBA)
 resultado.save("assets/cena_final.png")
 
 # 10. (Opcional) Visualiza interativamente na janela OpenCV
-Viewer(doc).show()
+Viewer(doc, Viewport((800, 600), doc.canvas)).show()
 ```
 
 ---
