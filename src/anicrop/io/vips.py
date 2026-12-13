@@ -86,8 +86,13 @@ def _vips_decode(file_path: str | Path, shrink: int) -> pyvips.Image:
 
 def _vips_auto_detect_format(vips_img: pyvips.Image) -> tuple[pyvips.Image, ImageFormat]:
     """Detecta o formato nativo e ajusta o espaço de cor para sRGB se necessário."""
-    bands = vips_img.bands
     target_cs = "rgb16" if vips_img.format == "ushort" else "srgb"
+
+    if vips_img.interpretation == "cmyk":
+        vips_img = vips_img.colourspace(target_cs)
+        return vips_img, (ImageFormat.RGBA if vips_img.bands == 4 else ImageFormat.RGB)
+
+    bands = vips_img.bands
 
     if bands == 1:
         return vips_img, ImageFormat.GRAY
@@ -98,9 +103,11 @@ def _vips_auto_detect_format(vips_img: pyvips.Image) -> tuple[pyvips.Image, Imag
             vips_img = vips_img.colourspace(target_cs)
         return vips_img, ImageFormat.RGB
     elif bands == 4:
+        if vips_img.interpretation not in ("srgb", "rgb16"):
+            vips_img = vips_img.colourspace(target_cs)
         return vips_img, ImageFormat.RGBA
     else:
-        # Imagens multiespectrais/CMYK
+        # Imagens multiespectrais
         vips_img = vips_img.colourspace(target_cs)
         return vips_img, ImageFormat.RGB
 
@@ -110,9 +117,17 @@ def _vips_convert_to_requested_format(
     target_format: ImageFormat,
 ) -> pyvips.Image:
     """Converte o pipeline da libvips para o formato explicitamente solicitado."""
-    bands = vips_img.bands
     opaque_val = _vips_opaque_alpha(vips_img)
     target_cs = "rgb16" if vips_img.format == "ushort" else "srgb"
+
+    if (
+        target_format != ImageFormat.CMYK
+        and vips_img.bands >= 3
+        and vips_img.interpretation not in ("srgb", "rgb16")
+    ):
+        vips_img = vips_img.colourspace(target_cs)
+
+    bands = vips_img.bands
 
     if target_format == ImageFormat.RGBA:
         if bands == 1:
@@ -357,20 +372,8 @@ class VipsStreamingBuffer(AbstractImageBuffer):
         else:
             self._vimg = pyvips.Image.new_from_file(self._path, access="random")
 
-        # Converte para sRGB se necessário
-        target_cs = "rgb16" if self._vimg.format == "ushort" else "srgb"
-        if self._vimg.bands >= 3 and self._vimg.interpretation not in ("srgb", "rgb16"):
-            self._vimg = self._vimg.colourspace(target_cs)
-
-        # Se o formato alvo pedir RGBA e a imagem tiver 3 bandas, adiciona canal alfa
-        if target_format == ImageFormat.RGBA and self._vimg.bands == 3:
-            opaque_val = _vips_opaque_alpha(self._vimg)
-            alpha = (pyvips.Image.black(self._vimg.width, self._vimg.height) + opaque_val).cast(
-                self._vimg.format
-            )
-            self._vimg = self._vimg.bandjoin(alpha)
-        elif target_format == ImageFormat.RGB and self._vimg.bands == 4:
-            self._vimg = self._vimg.extract_band(0, n=3)
+        # Converte espaço de cor e bandas (incluindo CMYK, GRAY e GRAY_ALPHA) de forma lazy em C
+        self._vimg = _vips_convert_to_requested_format(self._vimg, target_format)
 
         if roi is not None:
             x1, y1 = roi.top_left.to_int()
