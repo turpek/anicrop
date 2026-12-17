@@ -2,12 +2,12 @@ import numpy as np
 import pytest
 from pytest import raises
 
-from anicrop.command import BaseLayerSnapshot
 from anicrop.container import GroupLayer
 from anicrop.enums import RenderFlags, WarpMode
 from anicrop.image import Image, ImageFormat
 from anicrop.layer import BlendMode, EditLayer, Layer
 from anicrop.layout import Layout
+from anicrop.reactive import resolve_history_spec
 from anicrop.spatial import Region
 from anicrop.transform import TransformRel, mat_global
 
@@ -311,55 +311,24 @@ def test_layer_warp_mode_perspective_triggered_by_z_line(mocker, image):
     assert layer._warp_mode == WarpMode.PERSPECTIVE
 
 
-def test_layer_snapshot_completeness(image):
-    """
-    Garante que o Memento (BaseLayerSnapshot e LayerImageSnapshot) estão rastreando todos os estados do Layer.
-    Se um novo atributo for adicionado ao Layer, ele aparecerá no 'missing_attributes'
-    forçando o desenvolvedor a tomar uma decisão arquitetural (salvar ou ignorar).
-    """
-    layer = Layer(image)
-
-    layer_attributes = set(vars(layer).keys())
-
-    # Atributos estáticos, de infraestrutura ou de cache que não representam estado de edição
-    IGNORED_ATTRIBUTES = {
-        "_id",
-        "_old_matrix",
-        "_render_flags",
-        "_warp_mode",
+def test_layer_history_spec_completeness():
+    """Garante que Layer declara no history_spec todos os membros especiais esperados."""
+    spec = resolve_history_spec(Layer)
+    expected = {
+        "frame",
+        "region",
+        "x",
+        "y",
+        "set_mask",
+        "remove_mask",
+        "clear_mask",
+        "transform_clear",
+        "set_transform",
+        "add_edit",
         "parent",
-        "_parent_inverse",
-        "_reference",
-        "_content",
-        "_layout",
-        "_effects",
     }
 
-    base_snapshot = BaseLayerSnapshot(layer)
-
-    # Mapeia as chaves do BaseLayerSnapshot
-    snapshot_attributes = set()
-    for attr in vars(base_snapshot).keys():
-        if attr.startswith("_") and attr != "_item":
-            key = attr[1:]
-            if hasattr(layer, f"_{key}") and key != "visible":
-                snapshot_attributes.add(f"_{key}")
-            else:
-                snapshot_attributes.add(key)
-
-    # Adiciona os atributos salvos pelo LayerImageSnapshot
-    snapshot_attributes.add("_edits")
-    snapshot_attributes.add("_opacity_mask")
-
-    missing_attributes = layer_attributes - snapshot_attributes - IGNORED_ATTRIBUTES
-    assert not missing_attributes, (
-        f"NOVO ESTADO DETECTADO: Atributos {missing_attributes} foram adicionados ao Layer mas não estão sendo salvos nos Snapshots!"
-    )
-
-    stale_attributes = snapshot_attributes - layer_attributes
-    assert not stale_attributes, (
-        f"LIXO DETECTADO: Os Snapshots estão salvando propriedades {stale_attributes} que não existem mais no Layer!"
-    )
+    assert expected.issubset(spec.keys())
 
 
 def test_layer_transform_rotate_pivot_respects_layout_fit_region():

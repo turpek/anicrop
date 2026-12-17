@@ -9,7 +9,7 @@ from anicrop.history import GlobalHistory
 from anicrop.image import Image
 from anicrop.layer import Layer
 from anicrop.layout import Layout
-from anicrop.proxy import GroupProxy, ProxyLayer
+from anicrop.reactive import get_registry_for_history
 from anicrop.spatial import Region
 
 
@@ -224,10 +224,11 @@ def test_layout_resize_bounds_group_proxy_undo_redo(make_doc_with_group):
 def test_group_read_properties_preserves_undo_empty_and_redo_empty():
     """Valida se leituras passivas em GroupProxy mantêm undo_empty e redo_empty sem ações indesejadas."""
     history = GlobalHistory()
+    registry = get_registry_for_history(history)
     group = GroupLayer(name="group1")
-    group_proxy = GroupProxy(group, history)
+    group_proxy = registry.get_or_create(group)
     img1 = Image(np.ones((200, 200, 4), dtype=np.uint8) * 255, ImageFormat.RGBA)
-    l1 = ProxyLayer(Layer(img1, name="l1"), history)
+    l1 = registry.get_or_create(Layer(img1, name="l1"))
     l1.region = Region.from_rect(0, 0, 200, 200)
     group_proxy.append(l1)
 
@@ -269,9 +270,10 @@ def test_group_read_properties_preserves_undo_empty_and_redo_empty():
 def test_read_properties_preserves_undo_empty_and_redo_empty():
     """Valida se leituras passivas mantêm undo_empty e redo_empty sem registrar operações indesejadas."""
     history = GlobalHistory()
+    registry = get_registry_for_history(history)
     img = Image(np.ones((200, 200, 4), dtype=np.uint8) * 255, ImageFormat.RGBA)
     layer = Layer(img, name="layer1")
-    layer_proxy = ProxyLayer(layer, history)
+    layer_proxy = registry.get_or_create(layer)
     layout = Layout()
 
     assert history.undo_empty()

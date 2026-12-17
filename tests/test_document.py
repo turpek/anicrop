@@ -1,14 +1,14 @@
 import numpy as np
 import pytest
 
-from anicrop.container import GroupLayer
+from anicrop.container import GroupLayer, LayerStack
 from anicrop.document import Document
 from anicrop.enums import BlendMode, ImageFormat, InterpMode
 from anicrop.history import GlobalHistory
 from anicrop.image import Image
 from anicrop.layer import Layer
 from anicrop.layout import Layout
-from anicrop.proxy import LayerStackProxy, ProxyLayer
+from anicrop.reactive import CollectionProxy, HistoryProxy
 from anicrop.render import CanvasRender, ViewportRender
 from anicrop.spatial import Region
 from anicrop.viewport import Viewport
@@ -29,12 +29,14 @@ def test_document_reactive_mode():
     doc = Document("TestDoc", 100, 100, history=True)
 
     assert isinstance(doc.history, GlobalHistory)
-    assert isinstance(doc.stack, LayerStackProxy)
+    assert isinstance(doc.stack, CollectionProxy)
+    assert isinstance(doc.stack, LayerStack)
 
     raw_layer = Layer(make_img(), name="L1")
     added_layer = doc.add(raw_layer)
 
-    assert isinstance(added_layer, ProxyLayer)
+    assert isinstance(added_layer, HistoryProxy)
+    assert isinstance(added_layer, Layer)
     assert doc[0] is added_layer
 
     added_layer.name = "Renamed L1"
@@ -49,12 +51,12 @@ def test_document_direct_mode():
     doc = Document("TestDoc", 100, 100, history=False)
 
     assert doc.history is None
-    assert not isinstance(doc.stack, LayerStackProxy)
+    assert not isinstance(doc.stack, CollectionProxy)
 
     raw_layer = Layer(make_img(), name="L1")
     added_layer = doc.add(raw_layer)
 
-    assert not isinstance(added_layer, ProxyLayer)
+    assert not isinstance(added_layer, HistoryProxy)
     assert isinstance(added_layer, Layer)
     assert doc[0] is raw_layer
 

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Optional, overload
 import numpy as np
 from ovld import ovld
 
+from anicrop.command import CollectionCommand, GeometryCommand
 from anicrop.container import (
     _NULL_CONTAINER,
     BaseLayer,
@@ -13,6 +14,7 @@ from anicrop.content import LayerContentStrategy
 from anicrop.edit_layer import EDIT_LAYER_MAP, EditLayer, EditStack
 from anicrop.enums import BlendMode, ImageFormat, RenderFlags, WarpMode
 from anicrop.geometry import LayerGeometry
+from anicrop.history import Track
 from anicrop.image import Image
 from anicrop.interfaces.layer import AbstractLayer
 from anicrop.layout import LayerLayoutStrategy
@@ -25,6 +27,16 @@ from anicrop.type import Id
 
 
 class Layer(BaseLayer, AbstractLayer):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        edits_cmd = CollectionCommand.on_attr("_edits")
+        return {
+            "region": Track(GeometryCommand),
+            "x": Track(GeometryCommand),
+            "y": Track(GeometryCommand),
+            "add_edit": Track(edits_cmd),
+        }
+
     def _init_base(
         self,
         region: Region,

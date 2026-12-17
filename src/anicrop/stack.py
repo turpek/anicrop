@@ -11,6 +11,9 @@ from typing import (
     overload,
 )
 
+from anicrop.command import CollectionCommand
+from anicrop.history import Track
+
 
 class NamedItem(Protocol):
     """Protocolo estrutural para elementos de pilhas que possuem nome identificador."""
@@ -25,6 +28,25 @@ class NamedStack(Generic[T], ABC):
     """Contêiner genérico para pilhas sequenciais ordenadas de itens com nome."""
 
     _item_type_name: str = "Item"
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {
+            name: Track(CollectionCommand)
+            for name in (
+                "add",
+                "append",
+                "extend",
+                "insert",
+                "remove",
+                "pop",
+                "clear",
+                "move",
+                "swap",
+                "__setitem__",
+                "__delitem__",
+            )
+        }
 
     def __init__(self, items: Iterable[T] | None = None) -> None:
         self._items: list[T] = []

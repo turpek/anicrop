@@ -8,7 +8,7 @@ from anicrop.enums import ImageFormat
 from anicrop.filter import BlurFilter
 from anicrop.image import Image
 from anicrop.layer import Layer
-from anicrop.reactive.effect import ProxyEffect, ProxyEffectStack
+from anicrop.reactive import CollectionProxy, HistoryProxy
 
 
 class DummyTestEffect(Effect):
@@ -39,7 +39,7 @@ def test_proxy_effect_stack_identity_and_type():
     """Valida se layer.effects em documento reativo entrega ProxyEffectStack e conforma a EffectStack."""
     doc, layer = make_doc_with_layer()
 
-    assert isinstance(layer.effects, ProxyEffectStack)
+    assert isinstance(layer.effects, CollectionProxy)
     assert isinstance(layer.effects, EffectStack)
 
 
@@ -51,7 +51,8 @@ def test_proxy_effect_stack_add_undo_redo():
     res = layer.effects.add(eff)
 
     assert len(layer.effects) == 1
-    assert isinstance(res, ProxyEffect)
+    assert isinstance(res, HistoryProxy)
+    assert isinstance(res, Effect)
     assert layer.effects[0].name == "E1"
 
     doc.history.undo()
@@ -94,7 +95,8 @@ def test_proxy_effect_stack_clear_and_pop_undo_redo():
     layer.effects.add(e2)
 
     popped = layer.effects.pop()
-    assert isinstance(popped, ProxyEffect)
+    assert isinstance(popped, HistoryProxy)
+    assert isinstance(popped, Effect)
     assert popped.name == "E2"
     assert len(layer.effects) == 1
 
@@ -184,9 +186,9 @@ def test_proxy_effect_getitem_and_iteration_returns_proxies():
     by_name = layer.effects["Beta"]
     iter_items = list(layer.effects)
 
-    assert isinstance(by_idx, ProxyEffect)
-    assert isinstance(by_name, ProxyEffect)
-    assert all(isinstance(x, ProxyEffect) for x in iter_items)
+    assert isinstance(by_idx, HistoryProxy)
+    assert isinstance(by_name, HistoryProxy)
+    assert all(isinstance(x, HistoryProxy) for x in iter_items)
     assert by_idx.name == "Alpha"
     assert by_name.name == "Beta"
 
@@ -244,7 +246,8 @@ def test_proxy_effect_bound_effect_from_layer_reactive():
 
     proxy_bound = layer.effects[0]
 
-    assert isinstance(proxy_bound, ProxyEffect)
+    assert isinstance(proxy_bound, HistoryProxy)
+    assert isinstance(proxy_bound, BoundEffect)
     assert proxy_bound.visible is True
 
     proxy_bound.visible = False

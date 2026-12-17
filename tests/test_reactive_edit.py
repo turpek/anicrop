@@ -9,7 +9,7 @@ from anicrop.edit_layer import EditLayer, EditStack
 from anicrop.enums import BlendMode, ImageFormat
 from anicrop.image import Image
 from anicrop.layer import Layer
-from anicrop.reactive.edit import ProxyEdit, ProxyEditStack
+from anicrop.reactive import CollectionProxy, HistoryProxy
 from anicrop.spatial import Region
 
 
@@ -31,9 +31,9 @@ def test_proxy_edit_stack_identity_and_type():
     """Valida se layer.edits em documento reativo entrega ProxyEditStack e conforma a EditStack."""
     doc, layer = make_doc_with_layer()
 
-    assert isinstance(layer.edits, ProxyEditStack)
+    assert isinstance(layer.edits, CollectionProxy)
     assert isinstance(layer.edits, EditStack)
-    assert isinstance(layer.edits[0], ProxyEdit)
+    assert isinstance(layer.edits[0], HistoryProxy)
     assert isinstance(layer.edits[0], EditLayer)
 
 
