@@ -5,9 +5,11 @@ from typing import Any
 import cv2
 import numpy as np
 
+from anicrop.command import SliceCommand
 from anicrop.edit_layer import EditLayer
 from anicrop.effect import Effect
 from anicrop.enums import BlendMode, ImageFormat
+from anicrop.history import Track
 from anicrop.image import Image
 from anicrop.spatial import Region, rect_to_region
 from anicrop.transform import calculate_new_rect
@@ -15,6 +17,12 @@ from anicrop.transform import calculate_new_rect
 
 class Mask(EditLayer, Effect):
     """Retalho de edição que modula a opacidade / canal Alfa de uma camada ou grupo."""
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {
+            "__setitem__": Track(SliceCommand),
+        }
 
     def __init__(
         self,

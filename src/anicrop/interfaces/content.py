@@ -3,9 +3,15 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
+from anicrop.history import AtomicPolicy, Track
+
 
 class ContentStrategy(ABC):
     """Classe base abstrata para manipulação, transformação e ajuste de pixels/conteúdo."""
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {"*": Track(policy=AtomicPolicy())}
 
     @abstractmethod
     def crop(self, ref: Any) -> bool:

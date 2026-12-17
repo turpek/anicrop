@@ -3,7 +3,7 @@ import copy
 import numpy as np
 import pytest
 
-from anicrop.command import BaseLayerSnapshot
+from anicrop.command import FieldSnapshotCommand
 from anicrop.effect import Effect
 from anicrop.enums import ImageFormat
 from anicrop.image import Image
@@ -194,15 +194,15 @@ def test_mask_inequality_on_attributes():
     assert m1 != m2
 
 
-def test_base_layer_snapshot_no_false_positive_with_mask():
-    """Valida se BaseLayerSnapshot não acusa falsa alteração em camadas com máscara."""
+def test_mask_field_snapshot_no_false_positive_with_mask():
+    """Valida que FieldSnapshotCommand('_mask') nao acusa falsa alteracao em camadas com mascara."""
     layer = Layer(make_target_image())
     layer.set_mask(make_mask_image(), Region.from_size(20, 20))
 
-    snap1 = BaseLayerSnapshot(layer)
-    snap2 = BaseLayerSnapshot(layer)
+    cmd = FieldSnapshotCommand.for_fields("_mask")("set_mask", layer)
+    cmd.seal()
 
-    assert not snap1.has_change(snap2)
+    assert not cmd.has_changes()
 
 
 def test_mask_copy_with_offset_region_does_not_double_translation():
@@ -222,17 +222,17 @@ def test_mask_copy_with_offset_region_does_not_double_translation():
     assert m2.projected_region(np.identity(3)) == m1.projected_region(np.identity(3))
 
 
-def test_base_layer_snapshot_preserves_offset_mask_matrix():
-    """Valida que BaseLayerSnapshot nao desloca a matriz de mascaras com region deslocada no restore."""
+def test_mask_field_snapshot_preserves_offset_mask_matrix():
+    """Valida que FieldSnapshotCommand('_mask') nao desloca a matriz de mascaras no undo."""
     layer = Layer(make_target_image(40, 40))
     layer.set_mask(make_mask_image(10, 10), Region.from_rect(15, 10, 10, 10))
     assert layer.mask is not None
     expected_local = layer.mask.local_matrix.copy()
 
-    snap1 = BaseLayerSnapshot(layer)
-    snap2 = BaseLayerSnapshot(layer)
-    snap1.restore()
+    cmd = FieldSnapshotCommand.for_fields("_mask")("set_mask", layer)
+    cmd.seal()
+    cmd.undo()
 
-    assert not snap1.has_change(snap2)
+    assert not cmd.has_changes()
     assert layer.mask is not None
     np.testing.assert_array_equal(layer.mask.local_matrix, expected_local)

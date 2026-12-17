@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
+from anicrop.command import FieldSnapshotCommand
+from anicrop.history import ChainPolicy, Track
 from anicrop.spatial import Point, Region
 
 if TYPE_CHECKING:
@@ -339,6 +341,14 @@ class TTranslate(TransformBase):
 
 
 class Composer(ABC):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        snap = FieldSnapshotCommand.for_fields("_distortion", "_translation", "_region")
+        return {
+            name: Track(snap, ChainPolicy())
+            for name in ("rotate", "scale", "translate", "add_transform", "copy_from")
+        }
+
     def __init__(self, size: Size2D):
         self._distortion = np.identity(3, dtype=np.float32)
         self._region = Region.from_size(size[0], size[1])

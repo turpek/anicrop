@@ -20,11 +20,7 @@ from anicrop.image import Image
 from anicrop.interfaces.io import AbstractImageIO, SaveOptions
 from anicrop.layer import Layer
 from anicrop.layout import Layout
-from anicrop.proxy import (
-    BaseHistoryProxy,
-    LayerStackProxy,
-    get_registry_for_history,
-)
+from anicrop.reactive import HistoryProxy, get_registry_for_history
 from anicrop.render import CanvasRender, ViewportRender
 from anicrop.viewport import Viewport
 
@@ -57,23 +53,23 @@ class ReactiveDocumentPolicy(DocumentPolicy):
 
     def setup(self) -> tuple[GlobalHistory, LayerStack]:
         history = GlobalHistory()
-        stack = LayerStackProxy(LayerStack(), history)
+        stack = get_registry_for_history(history).get_or_create(LayerStack())
         return history, stack  # type: ignore[return-value]
 
     def process_layer(self, layer: LayerT, history: GlobalHistory | None) -> LayerT:
-        if isinstance(layer, BaseHistoryProxy):
+        if isinstance(layer, HistoryProxy):
             return layer
         registry = get_registry_for_history(history)
         return registry.get_or_create(layer)  # type: ignore[return-value]
 
     def process_canvas(self, canvas: Canvas, history: GlobalHistory | None) -> Canvas:
-        if isinstance(canvas, BaseHistoryProxy):
+        if isinstance(canvas, HistoryProxy):
             return canvas
         registry = get_registry_for_history(history)
         return registry.get_or_create(canvas)  # type: ignore[return-value]
 
     def process_combine(self, combine: Combine, history: GlobalHistory | None) -> Combine:
-        if isinstance(combine, BaseHistoryProxy):
+        if isinstance(combine, HistoryProxy):
             return combine
         registry = get_registry_for_history(history)
         return registry.get_or_create(combine)  # type: ignore[return-value]

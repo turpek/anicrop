@@ -13,12 +13,7 @@ from anicrop.layer import Layer
 from anicrop.layout import Layout
 from anicrop.mask import Mask
 from anicrop.reactive import (
-    BaseHistoryProxy,
-    GroupProxy,
-    LayerStackProxy,
-    ProxyCanvas,
-    ProxyLayer,
-    ProxyMask,
+    HistoryProxy,
     get_registry_for_history,
 )
 from anicrop.spatial import Region
@@ -40,7 +35,7 @@ def test_proxy_mask_setitem_records_and_undo_redo():
     registry = get_registry_for_history(history)
     raw_img = Image(np.full((40, 40, 1), 255, dtype=np.uint8), ImageFormat.GRAY)
     mask = Mask(raw_img, Region.from_size(40, 40), np.identity(3, dtype=np.float32))
-    proxy_mask: ProxyMask = registry.get_or_create(mask)
+    proxy_mask = registry.get_or_create(mask)
 
     proxy_mask[10:20, 10:20] = 0
     assert proxy_mask[15, 15, 0] == 0
@@ -58,7 +53,7 @@ def test_proxy_mask_scalar_properties_record_and_undo():
     registry = get_registry_for_history(history)
     raw_img = Image(np.full((30, 30, 1), 255, dtype=np.uint8), ImageFormat.GRAY)
     mask = Mask(raw_img, Region.from_size(30, 30), np.identity(3, dtype=np.float32))
-    proxy_mask: ProxyMask = registry.get_or_create(mask)
+    proxy_mask = registry.get_or_create(mask)
 
     proxy_mask.visible = False
     assert proxy_mask.visible is False
@@ -78,7 +73,7 @@ def test_proxy_layer_scalar_properties_record_and_undo():
     history = GlobalHistory()
     registry = get_registry_for_history(history)
     layer = make_layer(name="L1")
-    proxy: ProxyLayer = registry.get_or_create(layer)
+    proxy = registry.get_or_create(layer)
 
     proxy.opacity = 0.5
     assert proxy.opacity == 0.5
@@ -102,7 +97,7 @@ def test_proxy_layer_transform_fluent_chaining_single_command():
     history = GlobalHistory()
     registry = get_registry_for_history(history)
     layer = make_layer()
-    proxy: ProxyLayer = registry.get_or_create(layer)
+    proxy = registry.get_or_create(layer)
 
     proxy.transform.rotate(90).scale(2.0, 2.0).translate(10.0, 20.0)
 
@@ -121,13 +116,14 @@ def test_proxy_layer_mask_integration_and_identity():
     history = GlobalHistory()
     registry = get_registry_for_history(history)
     layer = make_layer()
-    proxy: ProxyLayer = registry.get_or_create(layer)
+    proxy = registry.get_or_create(layer)
 
     mask_img = Image(np.full((100, 100, 1), 255, dtype=np.uint8), ImageFormat.GRAY)
     proxy.set_mask(mask_img, Region.from_size(100, 100))
 
     assert proxy.mask is not None
-    assert isinstance(proxy.mask, ProxyMask)
+    assert isinstance(proxy.mask, HistoryProxy)
+    assert isinstance(proxy.mask, Mask)
 
     history.undo()
     assert proxy.mask is None
@@ -141,7 +137,7 @@ def test_proxy_layer_layout_align_atomic_history():
     history = GlobalHistory()
     registry = get_registry_for_history(history)
     layer = make_layer(size=(50, 50))
-    proxy: ProxyLayer = registry.get_or_create(layer)
+    proxy = registry.get_or_create(layer)
 
     canvas_region = Region.from_size(200, 200)
     orig_region = proxy.region
@@ -163,8 +159,8 @@ def test_proxy_container_append_remove_and_parent_identity():
     stack = LayerStack()
     layer = make_layer()
 
-    stack_proxy: LayerStackProxy = registry.get_or_create(stack)
-    layer_proxy: ProxyLayer = registry.get_or_create(layer)
+    stack_proxy = registry.get_or_create(stack)
+    layer_proxy = registry.get_or_create(layer)
 
     stack_proxy.append(layer_proxy)
     assert len(stack_proxy) == 1
@@ -187,9 +183,9 @@ def test_proxy_container_iteration_and_indexing_returns_proxies():
     layer1 = make_layer(name="L1")
     layer2 = make_layer(name="L2")
 
-    stack_proxy: LayerStackProxy = registry.get_or_create(stack)
-    lp1: ProxyLayer = registry.get_or_create(layer1)
-    lp2: ProxyLayer = registry.get_or_create(layer2)
+    stack_proxy = registry.get_or_create(stack)
+    lp1 = registry.get_or_create(layer1)
+    lp2 = registry.get_or_create(layer2)
 
     stack_proxy.append(lp1)
     stack_proxy.append(lp2)
@@ -211,8 +207,8 @@ def test_group_proxy_combines_container_and_layer_operations():
     group = GroupLayer(name="Folder")
     layer = make_layer(name="Child")
 
-    group_proxy: GroupProxy = registry.get_or_create(group)
-    layer_proxy: ProxyLayer = registry.get_or_create(layer)
+    group_proxy = registry.get_or_create(group)
+    layer_proxy = registry.get_or_create(layer)
 
     group_proxy.append(layer_proxy)
     group_proxy.opacity = 0.7
@@ -238,9 +234,9 @@ def test_proxy_instances_identity_stability():
     group = GroupLayer(name="G1")
     canvas = Canvas.from_size(800, 600)
 
-    lp: ProxyLayer = registry.get_or_create(layer)
-    gp: GroupProxy = registry.get_or_create(group)
-    cp: ProxyCanvas = registry.get_or_create(canvas)
+    lp = registry.get_or_create(layer)
+    gp = registry.get_or_create(group)
+    cp = registry.get_or_create(canvas)
 
     assert lp.layout is lp.layout
     assert lp.content is lp.content
@@ -350,8 +346,8 @@ def test_document_pure_layout_and_content_instances():
 
     assert type(doc.layout) is Layout
     assert type(doc.content) is Content
-    assert not isinstance(doc.layout, BaseHistoryProxy)
-    assert not isinstance(doc.content, BaseHistoryProxy)
+    assert not isinstance(doc.layout, HistoryProxy)
+    assert not isinstance(doc.content, HistoryProxy)
 
     doc.layout.align(layer, doc.canvas.region, anchor_x=1.0, anchor_y=1.0)
     assert layer.region == Region.from_rect(800, 800, 200, 200)

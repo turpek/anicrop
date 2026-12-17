@@ -4,10 +4,17 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol, runtime_che
 
 import numpy as np
 
+from anicrop.command import (
+    ContainerOrderCommand,
+    FieldSnapshotCommand,
+    GeometryCommand,
+    ReparentCommand,
+)
 from anicrop.content import GroupContentStrategy
 from anicrop.effect import EffectStack
 from anicrop.enums import BlendMode, ImageFormat
 from anicrop.geometry import GeometryController, GeometryStrategy, GroupGeometry
+from anicrop.history import AtomicPolicy, ForbiddenPolicy, Track
 from anicrop.interfaces.container import AbstractContainer, AbstractGroupLayer
 from anicrop.interfaces.layer import AbstractBaseLayer
 from anicrop.layout import GroupLayoutStrategy
@@ -63,6 +70,33 @@ _NULL_CONTAINER = NullContainer()
 
 
 class Container(NullContainer, AbstractContainer):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        spec: dict[str, Track] = {
+            name: Track(ReparentCommand)
+            for name in (
+                "append",
+                "insert",
+                "remove",
+                "move",
+                "pop",
+                "move_relative",
+                "move_to_front",
+                "move_to_back",
+                "swap",
+                "__delitem__",
+            )
+        }
+        spec["reverse"] = Track(ContainerOrderCommand)
+        spec["clear"] = Track(policy=AtomicPolicy())
+        spec["parent"] = Track(
+            policy=ForbiddenPolicy(
+                "Direct assignment to 'parent' is not supported. "
+                "Use container methods like 'parent.append(child)' or 'parent.remove(child)' instead."
+            ),
+        )
+        return spec
+
     def __init__(self):
         super().__init__()
         self.parent = _NULL_CONTAINER
@@ -197,6 +231,25 @@ class Container(NullContainer, AbstractContainer):
 
 
 class BaseLayer(AbstractBaseLayer):
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        mask_cmd = FieldSnapshotCommand.for_fields("_mask")
+        transform_cmd = FieldSnapshotCommand.for_fields("_transform")
+        return {
+            "frame": Track(GeometryCommand),
+            "set_mask": Track(mask_cmd),
+            "remove_mask": Track(mask_cmd),
+            "clear_mask": Track(mask_cmd),
+            "transform_clear": Track(transform_cmd),
+            "set_transform": Track(transform_cmd),
+            "parent": Track(
+                policy=ForbiddenPolicy(
+                    "Direct assignment to 'parent' is not supported. "
+                    "Use container methods like 'parent.append(child)' or 'parent.remove(child)' instead."
+                ),
+            ),
+        }
+
     def __init__(
         self,
         parent: NullContainer | Container | AbstractContainer | Any,
@@ -329,7 +382,7 @@ class BaseLayer(AbstractBaseLayer):
 
 
 class LayerStack(Container):
-    pass
+    _IS_ROOT_CONTAINER = True
 
 
 class GroupLayer(Container, BaseLayer, AbstractGroupLayer):

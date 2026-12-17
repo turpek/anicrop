@@ -7,7 +7,7 @@ from anicrop.document import Document
 from anicrop.enums import ImageFormat
 from anicrop.image import Image
 from anicrop.layer import Layer
-from anicrop.reactive.strategy import CombineProxy
+from anicrop.reactive import HistoryProxy
 
 
 def make_layer(color: tuple[int, ...] = (255, 0, 0, 255), name: str = "Layer") -> Layer:
@@ -20,8 +20,8 @@ def test_doc_combine_proxy_type_by_policy():
     doc_reactive = Document("ReactiveDoc", 200, 200, history=True)
     doc_direct = Document("DirectDoc", 200, 200, history=False)
 
-    assert isinstance(doc_reactive.combine, CombineProxy)
-    assert not isinstance(doc_direct.combine, CombineProxy)
+    assert isinstance(doc_reactive.combine, HistoryProxy)
+    assert not isinstance(doc_direct.combine, HistoryProxy)
     assert isinstance(doc_direct.combine, Combine)
 
 

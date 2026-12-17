@@ -1,26 +1,27 @@
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from anicrop.command import Command
-from anicrop.history import GlobalHistory
-from anicrop.reactive import (
-    BaseFluentProxy,
-    BaseHistoryProxy,
-    ProxyRegistry,
-    StrategyProxy,
+from anicrop.command import FieldSnapshotCommand
+from anicrop.history import (
+    AtomicPolicy,
+    ChainPolicy,
+    DisabledPolicy,
+    GlobalHistory,
+    Track,
 )
+from anicrop.reactive import HistoryProxy, ProxyRegistry
 
 
 class DummyEntity:
-    """Classe dummy para testar o BaseHistoryProxy genérico."""
-
     def __init__(self, name: str = "Init", value: int = 10):
         self._name = name
         self.value = value
         self.untracked = "raw"
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {"untracked": Track(policy=DisabledPolicy())}
 
     @property
     def name(self) -> str:
@@ -31,17 +32,17 @@ class DummyEntity:
         self._name = val
 
 
-class DummyCustomProxy(BaseHistoryProxy[DummyEntity]):
-    """Subclasse de proxy que declara atributos ignorados."""
-
-    _IGNORED_ATTRIBUTES = frozenset({"untracked"})
-
-
 class DummyChain:
-    """Classe dummy com interface fluente (method chaining)."""
-
     def __init__(self, val: int = 0):
         self.val = val
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        snap = FieldSnapshotCommand.for_fields("val")
+        return {
+            "add": Track(snap, ChainPolicy()),
+            "multiply": Track(snap, ChainPolicy()),
+        }
 
     def add(self, amount: int) -> DummyChain:
         self.val += amount
@@ -52,68 +53,36 @@ class DummyChain:
         return self
 
 
-class DummyChainCommand(Command):
-    """Comando simples para rastrear mutações fluentes do DummyChain."""
-
-    def __init__(self, name: str, item: Any, value: Any = None):
-        super().__init__(name, item, value)
-        target = getattr(item, "_target", item)
-        self._target = target
-        self._old_val = target.val
-        self._new_val = target.val
-
-    def seal(self) -> None:
-        self._new_val = self._target.val
-        self._sealed = True
-
-    def execute(self) -> None:
-        self._target.val = self._new_val
-
-    def undo(self) -> None:
-        if not self._sealed:
-            self.seal()
-        self._target.val = self._old_val
-
-    def has_changes(self) -> bool:
-        return self._old_val != self._new_val
-
-
-class DummyFluentProxy(BaseFluentProxy):
-    """Proxy fluente especialista para DummyChain."""
-
-    _MUTATING_METHODS = frozenset({"add", "multiply"})
-    _COMMAND_CLASS = DummyChainCommand
-    _COMMAND_NAME = "chain_op"
-
-
 class DummyService:
-    """Classe dummy de serviço/estratégia com métodos públicos."""
+    def __init__(self, target: DummyEntity):
+        self.target = target
 
-    def __init__(self, entity: DummyEntity):
-        self.entity = entity
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {"*": Track(policy=AtomicPolicy())}
 
     def double_value(self) -> None:
-        self.entity.value = self.entity.value * 2
+        self.target.value = self.target.value * 2
 
     def complex_operation(self, sub_service: DummyService) -> None:
         self.double_value()
         sub_service.double_value()
-        self.entity.name = "Processed"
+        self.target.name = "Processed"
 
     def failing_operation(self) -> None:
-        self.entity.value = 999
+        self.target.value = 999
         raise RuntimeError("Operation aborted")
 
 
 @pytest.fixture
-def history():
+def history() -> GlobalHistory:
     return GlobalHistory()
 
 
-def test_base_history_proxy_tracks_property_setter(history):
-    """Valida se o BaseHistoryProxy intercepta @property com setter e suporta Undo e Redo."""
+def test_history_proxy_tracks_property_setter(history):
+    """Valida que HistoryProxy intercepta property com setter e suporta Undo e Redo."""
     entity = DummyEntity(name="Initial")
-    proxy = BaseHistoryProxy(entity, history)
+    proxy = ProxyRegistry(history).get_or_create(entity)
 
     proxy.name = "Updated"
 
@@ -127,10 +96,10 @@ def test_base_history_proxy_tracks_property_setter(history):
     assert entity.name == "Updated"
 
 
-def test_base_history_proxy_ignored_attributes_bypass_history(history):
-    """Valida se atributos declarados em _IGNORED_ATTRIBUTES não geram comandos no histórico."""
+def test_history_proxy_disabled_spec_attribute_bypasses_history(history):
+    """Valida que atributo marcado com DisabledPolicy em history_spec nao gera historico."""
     entity = DummyEntity()
-    proxy = DummyCustomProxy(entity, history)
+    proxy = ProxyRegistry(history).get_or_create(entity)
 
     proxy.untracked = "modified"
 
@@ -138,26 +107,26 @@ def test_base_history_proxy_ignored_attributes_bypass_history(history):
     assert history.undo_empty()
 
 
-def test_base_history_proxy_noop_does_not_pollute_history(history):
-    """Valida se atribuir o mesmo valor não gera comando de alteração no histórico."""
+def test_history_proxy_noop_does_not_pollute_history(history):
+    """Valida que atribuir o mesmo valor nao gera comando na pilha de undo."""
     entity = DummyEntity(name="Same")
-    proxy = BaseHistoryProxy(entity, history)
+    proxy = ProxyRegistry(history).get_or_create(entity)
 
     proxy.name = "Same"
 
     assert history.undo_empty()
 
 
-def test_base_fluent_proxy_single_line_chaining_creates_single_command(history):
-    """Valida se múltiplas chamadas encadeadas na mesma linha geram exatamente 1 comando no histórico."""
+def test_chain_policy_single_line_chaining_creates_single_sealed_command(history):
+    """Valida que chamadas fluentes encadeadas geram exatamente 1 comando ja selado."""
     chain = DummyChain(val=10)
-    proxy = DummyFluentProxy(chain, history)
+    proxy = ProxyRegistry(history).get_or_create(chain)
 
     proxy.add(5).multiply(2)
-    del proxy
 
     assert chain.val == 30
     assert len(history._undo_stack) == 1
+    assert history._undo_stack[0].is_sealed is True
 
     history.undo()
     assert chain.val == 10
@@ -166,23 +135,21 @@ def test_base_fluent_proxy_single_line_chaining_creates_single_command(history):
     assert chain.val == 30
 
 
-def test_base_fluent_proxy_passive_read_does_not_touch_history(history):
-    """Valida se inspecionar atributos do objeto fluente não dispara ações no histórico."""
+def test_chain_policy_passive_read_does_not_touch_history(history):
+    """Valida que leitura passiva em objeto fluente nao dispara acoes no historico."""
     chain = DummyChain(val=42)
-    proxy = DummyFluentProxy(chain, history)
+    proxy = ProxyRegistry(history).get_or_create(chain)
 
     _ = proxy.val
-    del proxy
 
     assert history.undo_empty()
 
 
-def test_strategy_proxy_wraps_public_methods_in_single_atomic_command(history):
-    """Valida se chamadas de serviço via StrategyProxy geram uma unidade atômica no histórico."""
+def test_atomic_service_wraps_public_methods_in_single_macro(history):
+    """Valida que servico com wildcard AtomicPolicy agrupa mutacoes em 1 comando."""
+    reg = ProxyRegistry(history)
     entity = DummyEntity(value=5)
-    proxy_entity = BaseHistoryProxy(entity, history)
-    service = DummyService(proxy_entity)
-    proxy_service = StrategyProxy(service, history)
+    proxy_service = reg.get_or_create(DummyService(entity))
 
     proxy_service.double_value()
 
@@ -193,17 +160,13 @@ def test_strategy_proxy_wraps_public_methods_in_single_atomic_command(history):
     assert entity.value == 5
 
 
-def test_strategy_proxy_nested_calls_accumulate_into_single_macro(history):
-    """Valida se serviços aninhados são absorvidos no mesmo macro atômico sem commit prematuro."""
+def test_atomic_service_nested_calls_accumulate_into_single_macro(history):
+    """Valida que servicos aninhados acumulam mutacoes no mesmo macro raiz."""
+    reg = ProxyRegistry(history)
     e1 = DummyEntity(name="E1", value=10)
     e2 = DummyEntity(name="E2", value=20)
-    p_e1 = BaseHistoryProxy(e1, history)
-    p_e2 = BaseHistoryProxy(e2, history)
-
-    s1 = DummyService(p_e1)
-    s2 = DummyService(p_e2)
-    p_s1 = StrategyProxy(s1, history)
-    p_s2 = StrategyProxy(s2, history)
+    p_s1 = reg.get_or_create(DummyService(e1))
+    p_s2 = reg.get_or_create(DummyService(e2))
 
     p_s1.complex_operation(p_s2)
 
@@ -218,12 +181,11 @@ def test_strategy_proxy_nested_calls_accumulate_into_single_macro(history):
     assert e1.name == "E1"
 
 
-def test_strategy_proxy_rollback_on_failure(history):
-    """Valida se uma falha no método de serviço desfaz mutações parciais e descarta o comando."""
+def test_atomic_service_rollback_on_failure(history):
+    """Valida que falha em metodo atomico desfaz mutacoes parciais e descarta o macro."""
+    reg = ProxyRegistry(history)
     entity = DummyEntity(value=100)
-    proxy_entity = BaseHistoryProxy(entity, history)
-    service = DummyService(proxy_entity)
-    proxy_service = StrategyProxy(service, history)
+    proxy_service = reg.get_or_create(DummyService(entity))
 
     with pytest.raises(RuntimeError, match="Operation aborted"):
         proxy_service.failing_operation()
@@ -233,29 +195,26 @@ def test_strategy_proxy_rollback_on_failure(history):
 
 
 def test_proxy_registry_identity_map_reuses_instances(history):
-    """Valida se o ProxyRegistry retorna a mesma instância de proxy para o mesmo target."""
-    registry = ProxyRegistry(history)
+    """Valida que ProxyRegistry retorna a mesma instancia de proxy para o mesmo target."""
+    reg = ProxyRegistry(history)
     entity = DummyEntity()
 
-    p1 = registry.get_or_create(entity)
-    p2 = registry.get_or_create(entity)
+    p1 = reg.get_or_create(entity)
+    p2 = reg.get_or_create(entity)
 
     assert p1 is p2
+    assert isinstance(p1, HistoryProxy)
     assert not hasattr(entity, "_proxy")
 
 
-def test_strategy_proxy_custom_history_context_hook(history):
-    """Valida se uma subclasse de StrategyProxy pode mudar o contexto de histórico via hook."""
-    class SilentStrategyProxy(StrategyProxy):
-        def _history_context(self, action_name: str) -> Any:
-            return self._history.disabled()
-
+def test_atomic_service_can_be_overridden_with_disabled_scope(history):
+    """Valida que bloco with history.disabled(DummyService) sobrescreve AtomicPolicy."""
+    reg = ProxyRegistry(history)
     entity = DummyEntity(value=42)
-    proxy_entity = BaseHistoryProxy(entity, history)
-    service = DummyService(proxy_entity)
-    silent_proxy = SilentStrategyProxy(service, history)
+    proxy_service = reg.get_or_create(DummyService(entity))
 
-    silent_proxy.double_value()
+    with history.disabled(DummyService):
+        proxy_service.double_value()
 
     assert entity.value == 84
     assert history.undo_empty()

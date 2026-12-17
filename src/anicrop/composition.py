@@ -16,6 +16,7 @@ from anicrop.edit_layer import EDIT_LAYER_MAP, EditLayer
 from anicrop.effect import BoundEffect
 from anicrop.enums import BlendMode, ImageFormat, InterpMode
 from anicrop.frame import calculate_effective_region
+from anicrop.history import AtomicPolicy, Track
 from anicrop.image import Image
 from anicrop.layer import Layer
 from anicrop.mask import Mask
@@ -258,6 +259,10 @@ class LayerComposition:
 
 class Combine:
     """Stateful service attached to a Document for merging/flattening layers in the document tree."""
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        return {"*": Track(policy=AtomicPolicy())}
 
     def __init__(self, doc: Document) -> None:
         self._doc = doc
