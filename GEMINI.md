@@ -291,6 +291,12 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Cópia Afim Fluente (`ProxyComposer`):** Método `copy_from` incluído no conjunto `_MUTATING_METHODS` de `ProxyComposer`, permitindo clonar ou copiar postura de transformações matriciais sob histórico.
   - **Remoção Segura de Camadas Aninhadas (`Document.remove`):** Checagem sentinela idiomática `layer.parent is not _NULL_CONTAINER` e preservação estrita de domínio físico vs. histórico reativo.
 
+- **Sistema de Histórico Declarativo, Políticas Unificadas por Escopo e Proxies Dinâmicos (Tarefa 38):**
+  - **Política Unificada (`anicrop.history`):** Um único conceito `HistoryPolicy` (`NormalPolicy`, `AtomicPolicy`, `ChainPolicy`, `MergeContinuousPolicy`, `GroupActionPolicy`, `DisabledPolicy`, `ForbiddenPolicy`) com `execute(...)`, usado igualmente no contrato `history_spec()` (`Track(command, policy)`) e nos blocos `with` (`use_policy`, `normal`, `merge_continuous`, `group_action`, `chain`, `disabled`, `atomic`, `transaction`) em qualquer granularidade (global, classe/MRO, instância/objeto ou atributo/método). Zero persistência de overrides, selamento imediato via `GlobalHistory.run()`, `ChainPolicy` sem `__del__`, rollback atômico sob `disabled()` e `undo_empty()`/`redo_empty()` puros.
+  - **Núcleo de Comandos Enxuto (`anicrop.command`):** Zero imports do domínio e zero código legado. 5 comandos genéricos (`AttrCommand` com `_UNSET` suportando `None`, `FieldSnapshotCommand.for_fields`, `CollectionCommand`/`.on_attr`, `SliceCommand`, `MacroCommand`) + 3 especialistas (`ReparentCommand` com suporte a `kwargs`, `ContainerOrderCommand` para `reverse(recursive=True)`/vazio, `GeometryCommand`).
+  - **Proxies Dinâmicos Unificados (`anicrop.reactive`):** Reduzido de 12 arquivos (`reactive/*` + `proxy.py`) para apenas 3 arquivos (`base.py`, `registry.py`, `__init__.py`) com 2 bases concretas (`HistoryProxy` e `CollectionProxy`) e geração dinâmica `ProxyRegistry.proxy_class_for(cls)` com registro automático em `ABCMeta` ancestrais e zero `if/elif` sobre tipos de política. Classes escalares (`Canvas`, `Effect`, `BlurFilter`, `EditLayer`) mantêm 0 linhas de código de histórico.
+
+
 
 
 
