@@ -15,6 +15,7 @@ from anicrop.io.vips import (
     _numpy_to_vips,
     _vips_convert_to_requested_format,
     _vips_to_numpy,
+    pyvips,
 )
 from anicrop.spatial import Region
 
@@ -375,3 +376,22 @@ def test_vips_streaming_buffer_cmyk_jpeg_as_rgba(temp_dir: Path):
     assert int(arr[12, 12, 1]) < 50
     assert int(arr[12, 12, 2]) < 50
     assert int(arr[12, 12, 3]) == 255
+
+
+def test_get_backend_accepts_pyvips_alias():
+    """Valida que get_backend aceita o alias 'pyvips' resolvendo para o backend vips."""
+    backend = get_backend("pyvips")
+
+    assert isinstance(backend, PyvipsBackend)
+
+
+def test_pyvips_write_applies_save_options_dpi(temp_dir: Path):
+    """Valida que SaveOptions.dpi grava xres/yres nos metadados do arquivo via PyvipsBackend."""
+    out_path = temp_dir / "dpi_300.png"
+    data = np.full((16, 16, 3), 120, dtype=np.uint8)
+
+    PyvipsBackend().write(out_path, data, ImageFormat.RGB, SaveOptions(dpi=(300, 300)))
+    reloaded = pyvips.Image.new_from_file(str(out_path))
+
+    assert round(reloaded.xres * 25.4) == 300
+    assert round(reloaded.yres * 25.4) == 300

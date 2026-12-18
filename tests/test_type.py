@@ -175,5 +175,15 @@ def test_Scale_matrix_identidade():
 def test_Scale_matrix_com_valores():
     s = Scale(2.0, 3.0)
     m = s.matrix
-    expected = np.array([[2, 0, 0], [0, 3, 0], [0, 0, 1]], dtype=np.float32)
+    expected = np.array([[2, 0, 0], [0, 3, 0], [0, 0, 1]], dtype=np.float64)
     np.testing.assert_allclose(m, expected, atol=1e-5)
+
+
+def test_rotation_add_and_sub_invalid_operand_returns_not_implemented():
+    """Valida que Rotation.__add__ e __sub__ retornam NotImplemented para operandos invalidos."""
+    rot = Rotation(45.0)
+
+    assert rot.__add__("invalid") is NotImplemented
+    assert rot.__sub__("invalid") is NotImplemented
+    assert rot.matrix.dtype == np.float64
+    assert Scale(2.0, 2.0).matrix.dtype == np.float64

@@ -328,9 +328,13 @@ class Image:
         else:
             alpha_default = 255
 
+        is_zero_color = color == 0 or (
+            isinstance(color, (tuple, list)) and not any(color)
+        )
+
         if threshold is not None and width * height > threshold:
             mmap_buf = MMapBuffer.create_empty(shape, dtype=resolved_dtype)
-            if color != 0:
+            if not is_zero_color:
                 if isinstance(color, (tuple, list)) and len(color) != channels:
                     if len(color) < channels:
                         color = tuple(color) + (alpha_default,) * (channels - len(color))
@@ -340,7 +344,7 @@ class Image:
                 mmap_buf.flush()
             return cls(mmap_buf, fmt)
 
-        if color == 0 or (isinstance(color, (tuple, list)) and not any(color)):
+        if is_zero_color:
             buffer = np.zeros(shape, dtype=resolved_dtype)
         else:
             if isinstance(color, (tuple, list)) and len(color) != channels:

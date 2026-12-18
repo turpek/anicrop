@@ -21,7 +21,7 @@ build-ext:
 
 # Limpa binários compilados C/Cython e diretórios de build temporários.
 clean-ext:
-	rm -rf build src/anicrop/native/*.so src/anicrop/native/blend.c
+	rm -rf build src/anicrop/native/*.so src/anicrop/native/*.c
 
 # Roda a suíte de testes com o pytest.
 test:
