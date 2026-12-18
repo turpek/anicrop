@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from abc import ABC
-from contextlib import nullcontext
 from functools import reduce
 from operator import or_
 from typing import TYPE_CHECKING, Callable, Sequence
@@ -709,23 +708,23 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         cache: AbstractLayerCache | None = None,
     ) -> Image:
         with freeze_geometry(container):
-            with (cache(container) if cache is not None else nullcontext()):
-                traverser = SceneTraverser(
-                    self,
-                    surface,
-                    self.frame_cls,
-                    interp=interp,
-                    target_size=self._target_size,
-                )
-                images = traverser.traverse(container)
+            render_nodes = cache.wrap(container) if cache is not None else container
+            traverser = SceneTraverser(
+                self,
+                surface,
+                self.frame_cls,
+                interp=interp,
+                target_size=self._target_size,
+            )
+            images = traverser.traverse(render_nodes)
 
-                composition = Image.new(
-                    surface.size,
-                    format,
-                    color=surface.bg_color,
-                    dtype=surface.dtype,
-                )
-                return blend_rendered_images(reversed(images), composition)
+            composition = Image.new(
+                surface.size,
+                format,
+                color=surface.bg_color,
+                dtype=surface.dtype,
+            )
+            return blend_rendered_images(reversed(images), composition)
 
     def render_patch(
         self,
@@ -741,23 +740,27 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
 
         effective_region = surface.region & view_region
         with freeze_geometry(container):
-            with (cache(container, effective_region) if cache is not None else nullcontext()):
-                traverser = SceneTraverser(
-                    self,
-                    surface,
-                    self.frame_cls,
-                    interp=interp,
-                    target_size=self._target_size,
-                )
-                images = traverser.traverse(container, effective_region)
+            render_nodes = (
+                cache.wrap(container, effective_region)
+                if cache is not None
+                else container
+            )
+            traverser = SceneTraverser(
+                self,
+                surface,
+                self.frame_cls,
+                interp=interp,
+                target_size=self._target_size,
+            )
+            images = traverser.traverse(render_nodes, effective_region)
 
-                composition = Image.new(
-                    effective_region.size,
-                    format,
-                    color=surface.bg_color,
-                    dtype=surface.dtype,
-                )
-                return blend_rendered_images(reversed(images), composition)
+            composition = Image.new(
+                effective_region.size,
+                format,
+                color=surface.bg_color,
+                dtype=surface.dtype,
+            )
+            return blend_rendered_images(reversed(images), composition)
 
 
 class CanvasRender(BaseRenderer[CanvasFrame]):
@@ -777,16 +780,16 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
 
         if isinstance(layer, GroupLayer):
             with freeze_geometry([layer]):
-                with (cache([layer]) if cache is not None else nullcontext()):
-                    traverser = SceneTraverser(
-                        self,
-                        Canvas(roi),
-                        self.frame_cls,
-                        interp=interp,
-                        target_size=self._target_size,
-                    )
-                    items = traverser.traverse(layer, local=local)
-                    return items[0][1] if items else None
+                render_node = cache.wrap(layer) if cache is not None else layer
+                traverser = SceneTraverser(
+                    self,
+                    Canvas(roi),
+                    self.frame_cls,
+                    interp=interp,
+                    target_size=self._target_size,
+                )
+                items = traverser.traverse(render_node, local=local)
+                return items[0][1] if items else None
 
         if not isinstance(layer, Layer):
             raise TypeError(
@@ -794,9 +797,9 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
             )
 
         with freeze_geometry([layer]):
-            with (cache([layer]) if cache is not None else nullcontext()):
-                frame = CanvasFrame(layer, Canvas(roi), local=local)
-                return self.render_area(layer, frame, interp=interp)
+            frame = CanvasFrame(layer, Canvas(roi), local=local)
+            render_target = cache.wrap(layer) if cache is not None else layer
+            return self.render_area(render_target, frame, interp=interp)
 
     def render_container(
         self,

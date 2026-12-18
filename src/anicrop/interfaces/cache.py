@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
@@ -27,12 +26,12 @@ class AbstractLayerCache(ABC):
     """Classe base abstrata para gerenciadores de cache de renderização de camadas."""
 
     @abstractmethod
-    def __call__(
+    def wrap(
         self,
-        container: Sequence[BaseLayer] | Container,
+        target: BaseLayer | Container | Sequence[BaseLayer],
         effective_region: Region | None = None,
-    ) -> AbstractContextManager[Any]:
-        """Cria um escopo de contexto para ativação de cache durante a renderização."""
+    ) -> Any:
+        """Retorna view/sequência cacheada na entrada da renderização sem mutar os nós originais."""
         pass
 
     @abstractmethod
@@ -47,5 +46,5 @@ class AbstractLayerCache(ABC):
 
     @abstractmethod
     def unregister(self, item: Layer | Container) -> None:
-        """Remove a camada ou contêiner do gerenciamento de cache e restaura seu estado original."""
+        """Remove a camada ou contêiner do gerenciamento de cache."""
         pass

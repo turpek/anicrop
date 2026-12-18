@@ -5,9 +5,10 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
-import pytest
 
 from anicrop.cache import (
+    CachedGroupView,
+    CachedLayerView,
     LayerCache,
     LayerFrameState,
     is_cacheable_effect,
@@ -50,33 +51,48 @@ def test_snapshot_edit_extrai_primitivos_do_edit():
     assert snap[1]["blend_mode"] == edit.blend_mode
 
 
-def test_layer_cache_scope_enter_exception_cleans_up_active_layers():
-    """Valida se uma falha durante o __enter__ aciona o cleanup de todas as camadas ja ativadas."""
-    layer1 = Layer(make_img(20, 20))
-    layer2 = Layer(make_img(20, 20))
+def test_layer_cache_wrap_does_not_mutate_original_layer():
+    """Valida que cache.wrap retorna CachedLayerView sem alterar atributos da Layer real."""
+    layer = Layer(make_img(20, 20))
     cache = LayerCache()
-    cache.register(layer1)
-    cache.register(layer2)
+    cache.register(layer)
 
-    orig_bg1 = layer1.background
-    orig_bg2 = layer2.background
+    orig_bg = layer.background
+    orig_edits = layer._edits
+    orig_effects = layer._effects
 
-    scope = cache([layer1, layer2])
-    real_activate = scope._activate_layer
+    view = cache.wrap(layer)
 
-    def faulty_activate(layer, status):
-        if layer is layer2:
-            raise RuntimeError("Falha simulada na ativacao")
-        real_activate(layer, status)
+    assert isinstance(view, CachedLayerView)
+    assert view.background != orig_bg
+    assert layer.background == orig_bg
+    assert layer._edits is orig_edits
+    assert layer._effects is orig_effects
+    assert "background" not in layer.__dict__
 
-    scope._activate_layer = faulty_activate
 
-    with pytest.raises(RuntimeError, match="Falha simulada na ativacao"):
-        with scope:
-            pass
+def test_two_layer_caches_isolate_views_on_same_layer():
+    """Valida que dois LayerCache distintos criam views independentes para a mesma Layer."""
+    layer = Layer(make_img(40, 40, (255, 0, 0, 255)))
+    cache_a = LayerCache()
+    cache_b = LayerCache()
+    cache_a.register(layer)
+    cache_b.register(layer)
 
-    assert layer1.background == orig_bg1
-    assert layer2.background == orig_bg2
+    renderer = CanvasRender()
+    canvas = Canvas(layer.global_region)
+
+    out_a = renderer.render_scene([layer], canvas, cache=cache_a)
+    out_b = renderer.render_scene([layer], canvas, cache=cache_b)
+
+    state_a = cache_a.get_state(layer)
+    state_b = cache_b.get_state(layer)
+    assert state_a is not None and state_b is not None
+    assert state_a.baked_warp is not None
+    assert state_b.baked_warp is not None
+    assert state_a.baked_warp is not state_b.baked_warp
+    assert np.array_equal(out_a[...], out_b[...])
+    assert "background" not in layer.__dict__
 
 
 def test_wrap_background_retorna_baked_warp_e_incrementa_contador():
@@ -112,21 +128,15 @@ def test_wrap_background_delega_para_original_quando_sem_bake():
 def test_layer_cache_register_and_unregister():
     """Valida se register armazena estado no cache e unregister limpa o registro."""
     layer = Layer(make_img(30, 30))
-    orig_bg = layer.background
     cache = LayerCache()
 
     cache.register(layer)
     assert cache.get_state(layer) is not None
-    assert layer.background == orig_bg
-
-    with cache([layer]):
-        assert layer.background != orig_bg
-
-    assert layer.background == orig_bg
+    assert isinstance(cache.wrap(layer), CachedLayerView)
 
     cache.unregister(layer)
-    assert layer.background == orig_bg
     assert cache.get_state(layer) is None
+    assert cache.wrap(layer) is layer
 
 
 def test_layer_cache_register_container_recursively():
@@ -210,11 +220,10 @@ def test_layer_cache_scope_swaps_and_restores_deltas():
     layer.add_edit(patch_img, Region.from_size(20, 20))
     assert len(layer.edits) == 2
 
-    # 3. Durante o contexto with cache([layer]), a camada deve enxergar apenas o delta
-    with cache([layer]):
-        assert len(layer.edits) == 1
-
-    # 4. Apos o contexto, a camada restaura a visao total de edits
+    # 3. A view expoe apenas o delta enquanto a Layer original preserva todos os edits
+    view = cache.wrap(layer)
+    assert isinstance(view, CachedLayerView)
+    assert len(view.edits) == 1
     assert len(layer.edits) == 2
 
 
@@ -423,25 +432,25 @@ def test_layer_cache_invalidates_baked_warp_when_base_edit_visibility_changes():
 
 
 def test_layer_cache_activates_layer_fully_inside_effective_region():
-    """Valida se camada completamente contida na effective_region tem seu contexto ativado no cache."""
+    """Valida se camada completamente contida na effective_region recebe CachedLayerView."""
     layer = Layer(make_img(40, 40))
     cache = LayerCache()
     cache.register(layer)
 
     effective_region = Region.from_rect(0, 0, 100, 100)
-    with cache([layer], effective_region=effective_region) as scope:
-        assert layer in scope._active_layers
+    view = cache.wrap(layer, effective_region=effective_region)
+    assert isinstance(view, CachedLayerView)
 
 
 def test_layer_cache_skips_layer_when_effective_region_alters_size():
-    """Valida se camada parcialmente cortada pela effective_region tem a ativacao de cache ignorada."""
+    """Valida se camada parcialmente cortada pela effective_region retorna a Layer crua."""
     layer = Layer(make_img(40, 40))
     cache = LayerCache()
     cache.register(layer)
 
     effective_region = Region.from_rect(0, 0, 20, 20)
-    with cache([layer], effective_region=effective_region) as scope:
-        assert layer not in scope._active_layers
+    result = cache.wrap(layer, effective_region=effective_region)
+    assert result is layer
 
 
 def test_layer_cache_render_patch_preserves_full_baked_warp():
@@ -868,27 +877,32 @@ def test_layer_cache_fast_path_blends_with_first_visible_edit_in_tail():
     assert np.all(out_cached[..., :3] == 100)
 
 
-def test_layer_cache_scope_cleans_up_layer_when_activate_fails_midway():
-    """Valida se falha apos wrap_background restaura layer.background na camada que falhou."""
+def test_layer_cache_unregistered_layer_returns_original():
+    """Valida que cache.wrap retorna a propria camada quando nao registrada."""
     layer = Layer(make_img(20, 20))
     cache = LayerCache()
-    cache.register(layer)
-    orig_bg = layer.background
 
-    scope = cache([layer])
-    real_activate = scope._activate_layer
+    assert cache.wrap(layer) is layer
 
-    def faulty_activate(target, status):
-        real_activate(target, status)
-        raise RuntimeError("Falha simulada no meio de activate")
 
-    scope._activate_layer = faulty_activate
+def test_layer_cache_wrap_group_and_sequence_preserves_types():
+    """Valida que cache.wrap envolve GroupLayer em CachedGroupView preservando isinstance."""
+    layer1 = Layer(make_img(20, 20))
+    layer2 = Layer(make_img(20, 20))
+    group = GroupLayer(name="G1")
+    group.append(layer1)
+    group.append(layer2)
+    cache = LayerCache()
+    cache.register(layer1)
 
-    with pytest.raises(RuntimeError, match="Falha simulada no meio de activate"):
-        with scope:
-            pass
+    wrapped_group = cache.wrap(group)
 
-    assert layer.background == orig_bg
+    assert isinstance(wrapped_group, CachedGroupView)
+    assert isinstance(wrapped_group, GroupLayer)
+    assert isinstance(wrapped_group[0], CachedLayerView)
+    assert isinstance(wrapped_group[0], Layer)
+    assert wrapped_group[1] is layer2
+    assert group[0] is layer1
 
 
 def test_cache_with_new_edit_outside_canvas_preserves_previous_render():
