@@ -1,12 +1,18 @@
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
-from anicrop.persistence.manager import ScratchDiskManager
+from anicrop.persistence.manager import (
+    LOCK_FILENAME,
+    ScratchDiskManager,
+    _acquire_lock_file,
+    _release_lock_file,
+)
 from anicrop.persistence.token import NdarrayToken
 
 # --- Tests for ScratchDiskManager ---
@@ -86,6 +92,7 @@ def test_manager_stale_cleanup_removes_dead_process_directories(tmp_path: Path):
     (dead_dir / "test.raw").write_bytes(b"dummy")
 
     manager = ScratchDiskManager(base_dir=base_dir)
+    _ = manager.workspace_path
     assert not dead_dir.exists()
     manager.cleanup_session()
 
@@ -99,9 +106,88 @@ def test_manager_stale_cleanup_preserves_alive_process_directories(tmp_path: Pat
     (alive_dir / "test.raw").write_bytes(b"active")
 
     manager = ScratchDiskManager(base_dir=base_dir)
+    _ = manager.workspace_path
     assert alive_dir.exists()
     manager.cleanup_session()
     shutil.rmtree(alive_dir, ignore_errors=True)
+
+
+def test_manager_lazy_init_does_not_create_dir_until_accessed(tmp_path: Path):
+    """Valida que ScratchDiskManager nao cria diretorios no __init__ ate primeiro acesso."""
+    base_dir = tmp_path / "lazy_base"
+    base_dir.mkdir()
+
+    manager = ScratchDiskManager(base_dir=base_dir)
+    assert manager._workspace_path is None
+    assert list(base_dir.iterdir()) == []
+
+    # cleanup_session antes de inicializar e no-op seguro
+    manager.cleanup_session()
+    assert list(base_dir.iterdir()) == []
+
+    ws = manager.workspace_path
+    assert ws.exists()
+    assert (ws / LOCK_FILENAME).exists()
+    manager.cleanup_session()
+    assert not ws.exists()
+
+
+def test_manager_lock_file_preserves_locked_workspace_even_with_unseen_pid(tmp_path: Path):
+    """Valida que workspace com lock ativo e preservado mesmo quando o PID no nome nao existe no namespace."""
+    base_dir = tmp_path / "container_shm"
+    base_dir.mkdir()
+    foreign_dir = base_dir / "anicrop_scratch_9999999_other_container"
+    foreign_dir.mkdir()
+    lock_handle = _acquire_lock_file(foreign_dir / LOCK_FILENAME)
+    assert lock_handle is not None
+
+    try:
+        manager = ScratchDiskManager(base_dir=base_dir)
+        _ = manager.workspace_path
+        assert foreign_dir.exists()
+        manager.cleanup_session()
+    finally:
+        _release_lock_file(lock_handle)
+        shutil.rmtree(foreign_dir, ignore_errors=True)
+
+
+def test_manager_lock_file_cleans_unlocked_stale_workspace(tmp_path: Path):
+    """Valida que workspace com arquivo de lock destravado e removido na inicializacao."""
+    base_dir = tmp_path / "stale_lock_shm"
+    base_dir.mkdir()
+    stale_dir = base_dir / f"anicrop_scratch_{os.getpid()}_crashed"
+    stale_dir.mkdir()
+    (stale_dir / LOCK_FILENAME).write_bytes(b"\x00")
+
+    manager = ScratchDiskManager(base_dir=base_dir)
+    _ = manager.workspace_path
+    assert not stale_dir.exists()
+    manager.cleanup_session()
+
+
+def test_manager_save_array_checks_disk_space(tmp_path: Path):
+    """Valida que save_array lanca OSError quando o espaco livre e insuficiente."""
+    manager = ScratchDiskManager(base_dir=tmp_path)
+    _ = manager.workspace_path
+    mock_usage = MagicMock(free=10 * 1024 * 1024)
+    arr = np.zeros((100, 100), dtype=np.uint8)
+
+    with patch("shutil.disk_usage", return_value=mock_usage):
+        with pytest.raises(OSError, match="Espaço insuficiente em disco"):
+            manager.save_array(arr)
+    manager.cleanup_session()
+
+
+def test_manager_lazy_init_is_thread_safe(tmp_path: Path):
+    """Valida que acessos concorrentes iniciais a workspace_path criam um unico diretorio."""
+    manager = ScratchDiskManager(base_dir=tmp_path)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            paths = list(pool.map(lambda _: manager.workspace_path, range(8)))
+        assert len(set(paths)) == 1
+        assert paths[0].exists()
+    finally:
+        manager.cleanup_session()
 
 
 def test_manager_check_disk_space_raises_on_insufficient_space(tmp_path: Path):
