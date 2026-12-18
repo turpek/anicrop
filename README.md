@@ -8,8 +8,9 @@ Projetado com rigor matemático e precisão geométrica, o motor utiliza uma ár
 
 ## ✨ Principais Recursos
 
-- 🌳 **Gerenciamento Hierárquico de Camadas:** Árvore espacial completa (`LayerStack`, `GroupLayer`, `Layer`, `EditLayer`) com cálculo dinâmico de limites e matrizes relativas pai-filho.
-- 📐 **Transformações Afins de Alta Precisão:** Matrizes 3x3 homogêneas para Rotação, Escala e Translação com pivôs arbitrários sem degradação cumulativa.
+- 🌳 **Gerenciamento Hierárquico de Camadas:** Árvore espacial completa (`LayerStack`, `GroupLayer`, `Layer`, `TextLayer`, `EditLayer`) com cálculo dinâmico de limites e matrizes relativas pai-filho.
+- ✍️ **Texto Vetorial & Texto em Caminho (`TextLayer` / `EditText` / `TextPath`):** Camadas de texto paramétricas integradas ao mesmo pipeline de renderização, com modo dual Auto-Size / Caixa Fixa (word-wrap e recorte), renderização nativa via Pango/Cairo (`PyvipsTextRenderer`) com fallback OpenCV, nitidez sob zoom de câmera e curvas `ArcPath`, `WavePath` e `BezierPath`.
+- 📐 **Transformações Espaciais de Alta Precisão (`float64`):** Matrizes 3x3 homogêneas para Rotação, Escala, Cisalhamento (*skew*), Perspectiva 4-cantos e Translação com pivôs arbitrários sem degradação cumulativa.
 - 🎨 **Motores Especializados no Documento:**
   - **`doc.layout`**: Enquadramento e alinhamento espacial puro (`fit`, `align`, `resize_bounds`, `fit_content`).
   - **`doc.content`**: Manipulação e corte não-destrutivo de pixels (`crop` via `BlendMode.CLIP`, `resize`, `fit`, `flip_x`, `flip_y`).
@@ -110,7 +111,16 @@ Viewer(doc, Viewport((800, 600), doc.canvas)).show()
 A estrutura de cena adota o padrão *Composite*, tratando nós individuais e contêineres uniformemente:
 - **`LayerStack`**: Contêiner raiz da árvore de camadas do documento (`doc.stack`). Gerencia a ordem visual de sobreposição (*Z-Order*) e o cálculo do canvas global.
 - **`GroupLayer`**: Nó composto que encapsula múltiplas camadas e subgrupos. Permite aplicar transformações espaciais afins, opacidade e modos de mesclagem ao grupo como uma unidade lógica.
-- **`Layer`**: Nó folha contendo os buffers de imagem, patches de edição (`EditLayer`), máscaras e filtros.
+- **`Layer`**: Nó folha raster contendo os buffers de imagem, patches de edição (`EditLayer`), máscaras e filtros.
+- **`TextLayer`**: Nó folha de texto vetorial/paramétrico vinculado a um `EditText` editável, com modo Auto-Size (`TextGeometry`) ou Caixa Fixa (word-wrap/clipping), suporte a `TextPath` e conversão para raster via `.rasterize()`.
+
+### Texto Vetorial e Curvas (`TextLayer`, `EditText`, `TextPath`)
+- `doc.add_text("Olá", font_size=36, color=(255, 220, 60), bold=True)`: Cria uma `TextLayer` em modo Auto-Size (cresce/encolhe automaticamente ao editar `layer.edit_text`).
+- `layer.edit_text.append(...)` / `.insert(...)` / `.replace(...)` / `.font_size = ...`: Edição não-destrutiva a qualquer momento, com invalidação automática de `LayerCache` e Undo/Redo sob `Document(history=True)`.
+- `layer.edit_text.path = ArcPath(radius=120)` / `WavePath(...)` / `BezierPath(...)`: Posiciona e rotaciona cada glifo ao longo de uma curva mantendo a linha de base e a nitidez vetorial.
+
+### Transformações Matriciais (`layer.transform`)
+- `layer.transform.rotate(angle).scale(sx, sy).skew(ax, ay).perspective(corners).translate(dx, dy)`: Encadeamento fluente sobre matrizes 3x3 em `float64`, com detecção automática de `WarpMode.PERSPECTIVE` no renderizador.
 
 ### Disposição Espacial e Moldura (`layer.layout` / `doc.layout`)
 Opera exclusivamente sobre a moldura lógica e o alinhamento de nós no Espaço Global sem alterar pixels:
@@ -166,12 +176,12 @@ Otimiza renderizações sequenciais contínuas (ex: animações, streaming ou n�
              │      LayerStack       │
              │   (Container Raiz)    │
              └───────────┬───────────┘
-         ┌───────────────┴───────────────┐
-         ▼                               ▼
-   ┌───────────┐                   ┌───────────┐
-   │   Layer   │                   │GroupLayer │
-   │  (Folha)  │                   │(Composto) │
-   └───────────┘                   └───────────┘
+         ┌───────────────┼───────────────┐
+         ▼               ▼               ▼
+   ┌───────────┐   ┌───────────┐   ┌───────────┐
+   │   Layer   │   │ TextLayer │   │GroupLayer │
+   │  (Folha)  │   │  (Folha)  │   │(Composto) │
+   └───────────┘   └───────────┘   └───────────┘
 ```
 
 
