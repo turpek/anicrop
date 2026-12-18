@@ -1299,36 +1299,34 @@ def test_render_scene_harmonizes_rgb_layer_on_bgra_canvas():
     np.testing.assert_array_equal(result[5, 5], [0, 0, 255, 255])
 
 
-def test_render_scene_invoca_escopo_do_cache(mocker):
-    """Valida se render_scene invoca o context manager do cache passado no parametro cache."""
+def test_render_scene_invoca_wrap_do_cache(mocker):
+    """Valida se render_scene invoca cache.wrap na entrada com o container."""
     stack = LayerStack()
     stack.append(make_layer(w=40, h=40))
     canvas = Canvas.from_size(50, 50)
     renderer = CanvasRender()
 
     mock_cache = mocker.MagicMock()
+    mock_cache.wrap.return_value = stack
     _ = renderer.render_scene(stack, canvas, cache=mock_cache)
 
-    mock_cache.assert_called_once_with(stack)
-    mock_cache.return_value.__enter__.assert_called_once()
-    mock_cache.return_value.__exit__.assert_called_once()
+    mock_cache.wrap.assert_called_once_with(stack)
 
 
-def test_render_patch_invoca_escopo_do_cache(mocker):
-    """Valida se render_patch invoca o context manager do cache passado no parametro cache."""
+def test_render_patch_invoca_wrap_do_cache(mocker):
+    """Valida se render_patch invoca cache.wrap na entrada repassando effective_region."""
     stack = LayerStack()
     stack.append(make_layer(w=40, h=40))
     canvas = Canvas.from_size(50, 50)
     renderer = CanvasRender()
 
     mock_cache = mocker.MagicMock()
+    mock_cache.wrap.return_value = stack
     _ = renderer.render_patch(
         stack, canvas, Region.from_size(30, 30), cache=mock_cache
     )
 
-    mock_cache.assert_called_once_with(stack, Region.from_size(30, 30))
-    mock_cache.return_value.__enter__.assert_called_once()
-    mock_cache.return_value.__exit__.assert_called_once()
+    mock_cache.wrap.assert_called_once_with(stack, Region.from_size(30, 30))
 
 
 def test_render_container_repassa_parametro_cache(mocker):
@@ -1337,21 +1335,19 @@ def test_render_container_repassa_parametro_cache(mocker):
     renderer = CanvasRender()
 
     mock_cache = mocker.MagicMock()
+    mock_cache.wrap.return_value = [layer]
     _ = renderer.render_container([layer], cache=mock_cache)
 
-    mock_cache.assert_called_once()
-    mock_cache.return_value.__enter__.assert_called_once()
-    mock_cache.return_value.__exit__.assert_called_once()
+    mock_cache.wrap.assert_called_once_with([layer])
 
 
 def test_render_layer_repassa_parametro_cache(mocker):
-    """Valida se CanvasRender.render_layer ativa o escopo de cache ao renderizar a camada."""
+    """Valida se CanvasRender.render_layer invoca cache.wrap na entrada com a camada."""
     layer = make_layer(w=40, h=40)
     renderer = CanvasRender()
 
     mock_cache = mocker.MagicMock()
+    mock_cache.wrap.return_value = layer
     _ = renderer.render_layer(layer, cache=mock_cache)
 
-    mock_cache.assert_called_once_with([layer])
-    mock_cache.return_value.__enter__.assert_called_once()
-    mock_cache.return_value.__exit__.assert_called_once()
+    mock_cache.wrap.assert_called_once_with(layer)
