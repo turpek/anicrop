@@ -6,7 +6,7 @@
 
 ## 1. Visão Geral
 
-- **Descrição curta:** Biblioteca/engine em Python para composição não-destrutiva de imagens 2D baseada em camadas (`Layer`, `GroupLayer`), suporte a transformações espaciais (matrizes homogêneas 3x3), mesclagem (*blend modes*), backend híbrido de memória (NumPy / `np.memmap` para imagens gigantes) e renderização por patch.
+- **Descrição curta:** Biblioteca/engine em Python para composição não-destrutiva de imagens 2D baseada em camadas (`Layer`, `TextLayer`, `GroupLayer`), suporte a transformações espaciais afins e projetivas (matrizes homogêneas 3x3 em `float64`), mesclagem (*blend modes*), backend híbrido de memória (NumPy / `np.memmap` para imagens gigantes) e renderização por patch.
 - **Motivação:** Fornecer um *backend* de edição gráfica robusto, matematicamente preciso e de alta performance que possa alimentar scripts de automação complexos ou servir de motor gráfico para interfaces de usuário (GUIs).
 - **Status Atual:** Desenvolvimento ativo (v0.9.0). Estrutura de transformações afins homogêneas em `float64`, contêineres compostos (`LayerStack`, `GroupLayer`), pilhas canônicas (`NamedStack`, `EffectStack`, `EditStack`), motor espacial `Layout` baseado em `GeometryStrategy`, manipulação de pixels com `Content`, orquestrador de composição `Combine`, histórico declarativo (`history_spec`, `HistoryPolicy`) com proxies dinâmicos (`HistoryProxy`, `CollectionProxy`), sistema de aceleração por cache incremental via views efêmeras (`LayerCache`, `CachedLayerView`, `RenderKey`, protocolo `Cacheable`), backend híbrido de memória (`MMapBuffer`/LOD) com `ScratchDiskManager` lazy/lock, consistência multi-dtype (`uint8`/`uint16`/`float32`), mesclagem nativa acelerada (`BlendMode` em Cython/OpenMP) e pipeline de renderização thread-safe (`CanvasRender`, `ViewportRender`, `ScratchBuffer(threading.local)`).
 
@@ -23,9 +23,10 @@
 ## 3. Escopo e Recursos Principais
 
 ### O que o projeto FAZ (Core Features):
-- **Gerenciamento Hierárquico de Camadas:** Árvore espacial utilizando o padrão *Composite* (`LayerStack`, `GroupLayer`, `Layer`, `EditLayer`).
+- **Gerenciamento Hierárquico de Camadas:** Árvore espacial utilizando o padrão *Composite* (`LayerStack`, `GroupLayer`, `Layer`, `TextLayer`, `EditLayer`).
+- **Texto Vetorial & Texto em Caminho (`TextLayer` / `EditText` / `TextPath`):** Camadas de texto paramétricas integradas ao mesmo pipeline de renderização via `AbstractLeafLayer` e `_TextRenderEdit` (sem ramificações em `render.py`), modo dual Auto-Size (`TextGeometry`) e Caixa Fixa (word-wrap/clipping), motores `PyvipsTextRenderer` (Pango/Cairo) e `OpenCVTextRenderer`, além de curvas `ArcPath`, `WavePath` e `BezierPath`.
 - **Navegação e Matrizes Relativas:** Protocolo de nós (`NodeContainerProtocol`) permitindo recomposição de coordenadas pai-filho (`parent`, `_parent_inverse`).
-- **Transformações Espaciais de Alta Precisão:** Matrizes 3x3 homogêneas para Rotação, Escala, Translação e "Sanduíches de Pivô" sem acúmulo de erro de arredondamento (*Size Drift*).
+- **Transformações Espaciais de Alta Precisão:** Matrizes 3x3 homogêneas em `float64` para Rotação, Escala, Cisalhamento (`skew`), Perspectiva 4-cantos (`perspective`), Translação e "Sanduíches de Pivô" sem acúmulo de erro de arredondamento (*Size Drift*).
 - **Motores Especializados no Documento:**
   - **`Layout`**: Enquadramento e alinhamento puramente espacial via `GeometryStrategy` (`fit`, `align`, `resize_bounds`, `pin`, `fit_content`), imune ao Efeito Pêndulo e operando em Espaço Global.
   - **`Content`**: Manipulação não-destrutiva de pixels, corte afim (`crop` via máscara `EditLayer` com `BlendMode.CLIP`), resize e transformações de conteúdo.
@@ -74,7 +75,8 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
 - [docs/blend.md](docs/blend.md) — Modos de mesclagem (`BlendMode`), `SOLID_FILL` vs `HARD_MASKING` e aceleração Cython/OpenMP.
 - [docs/composition.md](docs/composition.md) — Composição de camadas, agrupamento (`merge`), rasterização (`flatten`) e clonagem profunda (`clone_node`, `LayerComposition`).
 
-- [docs/layer.md](docs/layer.md) — Detalhes de `BaseLayer`, `Layer` e `EditLayer`.
+- [docs/layer.md](docs/layer.md) — Detalhes de `BaseLayer`, `AbstractLeafLayer`, `Layer` e `EditLayer`.
+- **[docs/text.md](docs/text.md)** — Guia completo de `TextLayer`, `EditText`, `TextPath` (`ArcPath`, `WavePath`, `BezierPath`) e motores de renderização de texto.
 - **[docs/effect.md](docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
 - **[docs/spatial.md](docs/spatial.md)** — Operações de geometria 2D e uso da classe `Region`.
 - **[docs/container.md](docs/container.md)** — Estrutura de `LayerStack`, `GroupLayer` e `NodeContainerProtocol`.
@@ -301,6 +303,12 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Pipeline de Renderização Thread-Safe:** `ScratchBuffer` herda de `threading.local` (isolamento nativo em C por thread sem boilerplate no `render.py`), `render_area` não muta `layer._opacity_mask` (máscara de oclusão calculada localmente em `SceneTraverser._traverse` usando `frame.targ_region`), e `freeze_geometry` é reentrante/thread-safe via `_freeze_depth` com lock apenas na entrada/saída.
   - **Consistência Multi-Dtype (`uint8`/`uint16`/`float32`) & Precisão:** Helpers centrais (`dtype_max_value`, `opaque_alpha_for_dtype`, `cast_to_dtype`) em `color.py` aplicados em `color.py`, `mask.py` (incluindo `BGR`/`BGRA`/`RGBX`/`PRGBA` e guarda `has_alpha`), `filter.py` (`strength < 1.0`), `io/opencv.py` (JPEG) e todos os fallbacks NumPy de `blend.py`. Kernel Cython `_blend_normal_u8` corrigido para erro `<= 1` em toda a grade 256×256 de alfas e opacidades fracionárias. Álgebra de matrizes 3×3 migrada para `float64` (drift `360x1° < 1e-10`).
   - **Persistência Preguiçosa e Segura (`ScratchDiskManager`):** Inicialização 100% lazy (zero efeito colateral no `import anicrop`), limpeza de workspaces órfãos protegida por lock exclusivo de arquivo (`.anicrop.lock` via `fcntl.flock` / `msvcrt.locking`) e checagem de espaço em `save_array()`.
+
+- **Subsistema de Texto Vetorial (`TextLayer`, `EditText`, `TextPath`) e Transformações `skew`/`perspective`:**
+  - **Pipeline Unificado via `AbstractLeafLayer`:** `Layer` e `TextLayer` implementam `AbstractLeafLayer` (`edits`, `format`, `background`). `TextLayer` acopla um adaptador `_TextRenderEdit(EditLayer)` de 1 elemento cujo `get_lod(scale)` rasteriza na escala efetiva da câmera/transformação (nitidez vetorial sem ramificações para `TextLayer` em `render.py` ou `cache.py`).
+  - **Modo Dual Auto-Size vs Caixa Fixa:** `TextGeometry` acompanha dinamicamente o tamanho medido de `EditText` (preservado em translações puras); alterações de dimensões (`region`/`size`, `layout.resize_bounds`, `layout.fit`, `content.crop`) passam a aplicar word-wrap e recorte; `layout.fit_content(auto_size=True)` restaura `TextGeometry`.
+  - **Texto em Caminho (`anicrop.text_path`):** `ArcPath`, `WavePath` e `BezierPath` com amostragem uniforme por comprimento de arco e alinhamento exato de linha de base (`yoffset` em `PyvipsTextRenderer` e métricas OpenCV em `OpenCVTextRenderer`), integrados a `EditText.path`, `LayerCache` e Undo/Redo.
+  - **Cisalhamento e Perspectiva 4-cantos (`anicrop.transform`):** `mat_skew`, `mat_perspective` (`float64`), `is_perspective`, `TSkew` e `TPerspective` em `Composer`/`Transform` com detecção automática de `WarpMode.PERSPECTIVE` em `render_image`, Jacobiano projetivo em `BaseFrame.screen_scale`, assinatura projetiva no `LayerCache` e correção de bounds de `GroupLayer` em `ViewportFrame`.
 
 
 

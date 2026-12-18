@@ -1,6 +1,6 @@
 # Guia de Enquadramento e Disposição Espacial — Módulo `Layout` (`layout.py`)
 
-O módulo `anicrop.layout` fornece operações de alto nível para ajuste, enquadramento e alinhamento geométrico do `Canvas`, de camadas individuais (`Layer`) e grupos (`GroupLayer`).
+O módulo `anicrop.layout` fornece operações de alto nível para ajuste, enquadramento e alinhamento geométrico do `Canvas`, de camadas individuais (`Layer`, `TextLayer`) e grupos (`GroupLayer`).
 
 ---
 
@@ -9,7 +9,7 @@ O módulo `anicrop.layout` fornece operações de alto nível para ajuste, enqua
 - **Escopo Puramente Espacial (Moldura / Retrato)**: O `Layout` opera exclusivamente sobre a geometria lógica e enquadramento das camadas e do Canvas. **Não realiza manipulação ou destruição de pixels de imagem**.
 - **Imunidade contra o "Efeito Pêndulo"**: Estratégias como `fit` e `resize_bounds` em camadas atuam definindo uma estratégia geométrica (`GeometryStrategy`, como `FitGeometry`) no controlador da camada (`GeometryController`). A `base.region` original permanece intacta, preservando a geometria estrutural e o pivô de rotação natural.
 - **Projeção em Espaço Global (`global_region`)**: As operações de resolução e alinhamento utilizam a projeção em Espaço Global (`global_region` / `mat_global`), tornando os alinhamentos imunes a distorções causadas por rotações, escalas acumuladas e hierarquias de contêineres pais.
-- **Polimorfismo Total**: Opera de forma transparente e uniforme sobre `Canvas`, `Layer`, `GroupLayer`, `Viewport`, `ProxyLayer` e `GroupProxy`.
+- **Polimorfismo Total**: Opera de forma transparente e uniforme sobre `Canvas`, `Layer`, `TextLayer` (`TextLayoutStrategy`), `GroupLayer`, `Viewport` e seus proxies reativos (`HistoryProxy` / `CollectionProxy`).
 - **Apelido de Tipo de Referência (`LayoutRef`)**:
   ```python
   LayoutRef = tuple[int, int, int, int] | Region | AbstractCanvas | AbstractBaseLayer
@@ -118,6 +118,7 @@ viewport.layout.resize_bounds(1280, 720, anchor_x=0.5, anchor_y=0.5)
 ### `fit_content(target: Canvas | Layer | GroupLayer | Viewport, container: Container | Sequence[Layer] | None = None) -> bool`
 - **Descrição**: 
   - **Para `Layer`**: Ajusta a moldura da camada para englobar perfeitamente o conteúdo visível/não-transparente analisado via canal alpha (`calculate_content_rect`).
+  - **Para `TextLayer`**: Ajusta a caixa fixa às dimensões efetivas do texto quebrado; passar `auto_size=True` (`fit_content(text_layer, auto_size=True)`) restaura a estratégia dinâmica `TextGeometry`.
   - **Para `Canvas`**: Redimensiona e reposiciona o Canvas para envolver a união do conteúdo visível das camadas contidas no `container` fornecido (ex: `doc.stack` ou lista de camadas).
   - **Para `Viewport`**: Enquadra a câmera no `Canvas` associado quando `container=None`, ou na ROI do conteúdo do `container` intersectada com os limites do Canvas.
 - **Parâmetros**:

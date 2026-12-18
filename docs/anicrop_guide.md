@@ -54,6 +54,10 @@ O `Document` opera sob duas políticas de execução:
   - `name` (`str`): Nome identificador único do grupo.
 - **Retorno**: `GroupLayer` (ou `GroupProxy`) — O grupo criado e inserido na pilha.
 
+#### `add_text(text: str | EditText, *, name: str = "TextLayer", font: str = "sans", font_size: float = 24.0, color: tuple = (255, 255, 255, 255), align: TextAlign = TextAlign.LEFT, path: TextPath | None = None, region: Region | None = None, size: tuple[float, float] | None = None, ...) -> TextLayer`
+- **Descrição**: Cria e adiciona uma camada de texto paramétrico ([`TextLayer`](text.md)) na pilha do documento, aceitando tanto uma string (com opções tipográficas e `TextPath`) quanto uma instância existente de `EditText`.
+- **Retorno**: `TextLayer` (ou `ProxyTextLayer` quando `history=True`).
+
 #### `load_layer(path: str | Path, name: str, opacity: float = 1.0, blend_mode: BlendMode = BlendMode.NORMAL, format: ImageFormat = ImageFormat.RGBA, backend: AbstractImageIO | str | None = None) -> Layer`
 - **Descrição**: Carrega uma imagem do disco no formato especificado e a adiciona diretamente à pilha de camadas do documento com nome obrigatório.
 - **Parâmetros**:

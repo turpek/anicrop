@@ -6,7 +6,7 @@ O módulo `anicrop.layer` define as abstrações de camadas individuais da bibli
 
 ## 1. Classe Base de Camadas: `BaseLayer` (`anicrop.container.BaseLayer`)
 
-A `BaseLayer` é a classe abstrata da qual tanto `Layer` quanto `GroupLayer` herdam. Ela fornece o comportamento fundamental compartilhado por todos os elementos gráficos da hierarquia:
+A `BaseLayer` é a classe abstrata da qual `Layer`, [`TextLayer`](text.md) e `GroupLayer` herdam. As camadas folha renderizáveis via pilha de edições (`Layer` e `TextLayer`) compartilham o contrato `AbstractLeafLayer` (`edits`, `format`, `background`), permitindo que o pipeline de renderização e o `LayerCache` processem ambas de forma uniforme. Ela fornece o comportamento fundamental compartilhado por todos os elementos gráficos da hierarquia:
 
 - **Atributos de Composição**: `opacity` (0.0 a 1.0), `blend_mode` (enum `BlendMode`), `visible` (`bool`) e `name` (`str`).
 - **Transformações Matriciais**: Mantém a propriedade `transform` que retorna o compositor mutável (`ComposerRel`), já instanciado no `__init__`.

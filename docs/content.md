@@ -1,6 +1,6 @@
 # Guia de Manipulação de Conteúdo e Pixels — Módulo `Content` (`content.py`)
 
-O módulo `anicrop.content` fornece operações de alto nível para transformação e manipulação direta de conteúdo em camadas (`Layer`) e grupos de camadas (`GroupLayer`), operando sobre matrizes afins, patches não-destrutivos (`BlendMode.CLIP`) e máscaras de corte.
+O módulo `anicrop.content` fornece operações de alto nível para transformação e manipulação direta de conteúdo em camadas (`Layer`, `TextLayer`) e grupos de camadas (`GroupLayer`), operando sobre matrizes afins, patches não-destrutivos (`BlendMode.CLIP`) e máscaras de corte.
 
 ---
 
@@ -11,6 +11,7 @@ O módulo `anicrop.content` fornece operações de alto nível para transformaç
   - `ContentStrategy` (Protocol / Interface base em `anicrop.interfaces.content`)
   - `BaseContentStrategy` (Lógica compartilhada de escala, ajuste e espelhamento)
   - `LayerContentStrategy` (Estratégia para `Layer`, com `crop` via patch `BlendMode.CLIP`)
+  - `TextContentStrategy` (Estratégia para `TextLayer`, com `crop` via `layout.fit` + máscara `set_mask`, preservando `EditText` editável)
   - `GroupContentStrategy` (Estratégia para `GroupLayer`, com `crop` via máscara de grupo `set_mask`)
 - **Corte Não-Destrutivo**:
   - Em `Layer`: A operação `crop` ajusta a moldura e injeta um patch de máscara `EditLayer` com `BlendMode.CLIP`, preservando $100\%$ dos pixels originais.
