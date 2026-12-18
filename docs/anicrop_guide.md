@@ -81,7 +81,7 @@ O `Document` opera sob duas políticas de execução:
 #### Protocolo de Coleção / Mapeamento
 O `Document` implementa o protocolo completo de contêiner Python para manipulação intuitiva das camadas:
 - **`len(doc)`**: Retorna o total de camadas na raiz da pilha.
-- **`doc[0]` / `doc[-1]`**: Acesso por índice inteiro à pilha (índice `0` é a camada mais no topo/frente).
+- **`doc[0]` / `doc[-1]`**: Acesso por índice inteiro à pilha (índice `0` é a camada da **base/fundo** e `-1` é a camada mais no **topo/frente**).
 - **`doc['fundo']`**: Acesso direto e polimórfico pelo **nome da camada** (lança `KeyError` se não existir).
 - **`'fundo' in doc` / `layer in doc`**: Verifica pertencimento de camada por nome ou objeto.
 - **`del doc[0]` / `del doc['fundo']`**: Remove a camada da pilha.
@@ -89,6 +89,9 @@ O `Document` implementa o protocolo completo de contêiner Python para manipula�
 
 #### `@property layout -> Layout`
 - **Descrição**: Instância do motor de Layout para aplicar operações espaciais não-destrutivas (`fit`, `align`, `resize_bounds`, `fit_content`) diretamente nas camadas do documento.
+
+#### `@property content -> Content`
+- **Descrição**: Instância do motor de Content para operações de pixels e transformações de conteúdo (`crop`, `resize`, `fit`, `flip_x`, `flip_y`) sobre camadas do documento.
 
 #### `@property combine -> Combine`
 - **Descrição**: Instância do serviço de composição e fusão de camadas (`merge`, `flatten`, `bake`, `bake_stack`), com suporte nativo a Undo/Redo atômico quando `history=True`.
@@ -99,24 +102,26 @@ O `Document` implementa o protocolo completo de contêiner Python para manipula�
 #### `@property canvas_render -> CanvasRender` / `@property viewport_render -> ViewportRender`
 - **Descrição**: Acesso direto às instâncias de renderizador `CanvasRender` e `ViewportRender` internamente configuradas no documento.
 
-#### `render(format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS) -> Image`
-- **Descrição**: Renderiza a composição final em alta resolução com base nas dimensões exatas do Canvas e retorna o objeto [`Image`](file:///home/gui/python/anicrop/docs/image.md) resultante.
+#### `render(format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS, cache: AbstractLayerCache | None = None) -> Image`
+- **Descrição**: Renderiza a composição final em alta resolução com base nas dimensões exatas do Canvas e retorna o objeto [`Image`](image.md) resultante.
 - **Retorno**: `Image`.
 
-#### `preview(viewport: Viewport, format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS) -> Image`
-- **Descrição**: Renderiza a cena atual visível dentro da janela de observação (`Viewport`) informada e retorna o objeto [`Image`](file:///home/gui/python/anicrop/docs/image.md).
+#### `preview(viewport: Viewport, format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS, cache: AbstractLayerCache | None = None) -> Image`
+- **Descrição**: Renderiza a cena atual visível dentro da janela de observação (`Viewport`) informada e retorna o objeto [`Image`](image.md).
 - **Parâmetros**:
   - `viewport` (`Viewport`): Janela contendo dimensões, zoom e posição da câmera.
+  - `cache` (`AbstractLayerCache | None`): Cache incremental opcional (`LayerCache`).
 - **Retorno**: `Image`.
 
-#### `export(path: str | Path, format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS, options: SaveOptions | None = None, backend: AbstractImageIO | str | None = None) -> None`
-- **Descrição**: Renderiza a composição final em alta resolução e salva diretamente no arquivo de imagem especificado via `doc.render().save(path, options=options, backend=backend)`.
+#### `export(path: str | Path, format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS, options: SaveOptions | None = None, backend: AbstractImageIO | str | None = None, cache: AbstractLayerCache | None = None) -> None`
+- **Descrição**: Renderiza a composição final em alta resolução e salva diretamente no arquivo de imagem especificado via `doc.render(cache=cache).save(path, options=options, backend=backend)`.
 - **Parâmetros**:
   - `path` (`str | Path`): Caminho do arquivo de saída (ex: `"output.png"`).
   - `format` (`ImageFormat`): Formato da composição renderizada.
   - `interp` (`InterpMode`): Algoritmo de interpolação.
   - `options` (`SaveOptions | None`): Opções de compressão e qualidade de codificação.
   - `backend` (`AbstractImageIO | str | None`): Backend de I/O específico.
+  - `cache` (`AbstractLayerCache | None`): Cache incremental opcional (`LayerCache`).
 - **Retorno**: `None`.
 
 ---

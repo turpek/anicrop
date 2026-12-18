@@ -52,8 +52,8 @@
 ## 4. Stack Tecnológica e Decisões Arquiteturais
 
 - **Linguagem:** Python 3.12+ (gerenciado via `uv`).
-- **Dependências Principais:** `numpy`, `opencv-python`, `pyvips`, `pillow`, `loguru`, `pytest`.
-- **Padrões de Projeto Aplicados:** Facade (`Document`), Composite (`GroupLayer` / `Container`), Proxy (`ProxyLayer`, `GroupProxy`), Command/Memento (`GlobalHistory`).
+- **Dependências Principais:** `numpy`, `opencv-python`, `pyvips`, `imagesize`, `ovld`, `pytest`.
+- **Padrões de Projeto Aplicados:** Facade (`Document`), Composite (`GroupLayer` / `Container`), Proxy (`HistoryProxy`, `CollectionProxy`), Command/Memento (`GlobalHistory`).
 
 ### Estrutura das Abstrações Principais:
 1. **`BaseLayer`**: Classe abstrata herdada por `Layer` e `GroupLayer`. Provê opacidade, blend mode, visibilidade, `_parent_inverse` e a propriedade `.transform` (instância de `ComposerRel` pronta no `__init__`).
@@ -68,23 +68,23 @@
 
 Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, consulte os guias em `docs/`:
 
-- **[docs/anicrop_guide.md](file:///home/gui/python/anicrop/docs/anicrop_guide.md)** — Guia de `Document` e `Viewer`.
-- **[docs/layout.md](file:///home/gui/python/anicrop/docs/layout.md)** — Operações espaciais do motor de `Layout` (`fit`, `align`, `resize_bounds`, `fit_content`).
-- [docs/content.md](file:///home/gui/python/anicrop/docs/content.md) — Operações de manipulação e transformação de pixels/conteúdo (`crop`, `resize`, `fit`, `flip_x`, `flip_y`, `FitContext`).
-- [docs/blend.md](file:///home/gui/python/anicrop/docs/blend.md) — Modos de mesclagem (`BlendMode`), `SOLID_FILL` vs `HARD_MASKING` e aceleração Cython/OpenMP.
-- [docs/composition.md](file:///home/gui/python/anicrop/docs/composition.md) — Composição de camadas, agrupamento (`merge`), rasterização (`flatten`) e clonagem profunda (`clone_node`, `LayerComposition`).
+- **[docs/anicrop_guide.md](docs/anicrop_guide.md)** — Guia de `Document` e `Viewer`.
+- **[docs/layout.md](docs/layout.md)** — Operações espaciais do motor de `Layout` (`fit`, `align`, `resize_bounds`, `fit_content`).
+- [docs/content.md](docs/content.md) — Operações de manipulação e transformação de pixels/conteúdo (`crop`, `resize`, `fit`, `flip_x`, `flip_y`, `FitContext`).
+- [docs/blend.md](docs/blend.md) — Modos de mesclagem (`BlendMode`), `SOLID_FILL` vs `HARD_MASKING` e aceleração Cython/OpenMP.
+- [docs/composition.md](docs/composition.md) — Composição de camadas, agrupamento (`merge`), rasterização (`flatten`) e clonagem profunda (`clone_node`, `LayerComposition`).
 
-- [docs/layer.md](file:///home/gui/python/anicrop/docs/layer.md) — Detalhes de `BaseLayer`, `Layer` e `EditLayer`.
-- **[docs/effect.md](file:///home/gui/python/anicrop/docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
-- **[docs/spatial.md](file:///home/gui/python/anicrop/docs/spatial.md)** — Operações de geometria 2D e uso da classe `Region`.
-- **[docs/container.md](file:///home/gui/python/anicrop/docs/container.md)** — Estrutura de `LayerStack`, `GroupLayer` e `NodeContainerProtocol`.
-- [docs/transform.md](file:///home/gui/python/anicrop/docs/transform.md) — Matrizes 3x3, `Composer` mutável e intenções `Transform`.
-- [docs/image.md](file:///home/gui/python/anicrop/docs/image.md) — Manipulação de pixels com `Image`, `transform_image`, gerenciamento de buffers temporários `ScratchBuffer`, subsistema `anicrop.io` e backend MMap/LOD.
-- [docs/viewport.md](file:///home/gui/python/anicrop/docs/viewport.md) — Projeções de câmera e janela de exibição `Viewport`.
-- **[docs/cache.md](file:///home/gui/python/anicrop/docs/cache.md)** — Guia do sistema de cache incremental de camadas (`LayerCache`, protocolo `Cacheable`, invalidação afim 2x2 e isolamento em patches).
-- **[docs/history.md](file:///home/gui/python/anicrop/docs/history.md)** — Guia do sistema de histórico (`GlobalHistory`, políticas `ActionPolicy` e Undo/Redo atômico).
-- **[docs/proxy.md](file:///home/gui/python/anicrop/docs/proxy.md)** — Guia da infraestrutura reativa (`anicrop.reactive`, `ProxyRegistry` e criação de proxies/comandos customizados).
-- **[docs/benchmark.md](file:///home/gui/python/anicrop/docs/benchmark.md)** — Métricas oficiais de estresse de renderização, I/O e freeze de matrizes.
+- [docs/layer.md](docs/layer.md) — Detalhes de `BaseLayer`, `Layer` e `EditLayer`.
+- **[docs/effect.md](docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
+- **[docs/spatial.md](docs/spatial.md)** — Operações de geometria 2D e uso da classe `Region`.
+- **[docs/container.md](docs/container.md)** — Estrutura de `LayerStack`, `GroupLayer` e `NodeContainerProtocol`.
+- [docs/transform.md](docs/transform.md) — Matrizes 3x3, `Composer` mutável e intenções `Transform`.
+- [docs/image.md](docs/image.md) — Manipulação de pixels com `Image`, `transform_image`, gerenciamento de buffers temporários `ScratchBuffer`, subsistema `anicrop.io` e backend MMap/LOD.
+- [docs/viewport.md](docs/viewport.md) — Projeções de câmera e janela de exibição `Viewport`.
+- **[docs/cache.md](docs/cache.md)** — Guia do sistema de cache incremental de camadas (`LayerCache`, protocolo `Cacheable`, invalidação afim 2x2 e isolamento em patches).
+- **[docs/history.md](docs/history.md)** — Guia do sistema de histórico (`GlobalHistory`, políticas `HistoryPolicy` e Undo/Redo atômico).
+- **[docs/proxy.md](docs/proxy.md)** — Guia da infraestrutura reativa (`anicrop.reactive`, `ProxyRegistry` e criação de proxies/comandos customizados).
+- **[docs/benchmark.md](docs/benchmark.md)** — Métricas oficiais de estresse de renderização, I/O e freeze de matrizes.
 
 ---
 
@@ -183,11 +183,11 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Transações Atômicas (`MacroCommand` e `AtomicPolicy`):** `ProxyContent` intercepta chamadas públicas sob `with history.atomic(name):`, que injeta um `MacroCommand` no topo do histórico. Subcomandos disparados internamente durante a operação são absorvidos no mesmo macro-comando e selados no encerramento do bloco, garantindo **1 único Undo** para reverter a operação completa.
 
 - **Arquitetura Modular de I/O de Imagens (`anicrop.io`):**
-  - **Contratos Puros e Tipados:** [`AbstractImageIO`](file:///home/gui/python/anicrop/src/anicrop/interfaces/io.py) (`read`, `write`, `get_size`) e [`SaveOptions`](file:///home/gui/python/anicrop/src/anicrop/interfaces/io.py) para controle estrito de qualidade, compressão e transparência.
+  - **Contratos Puros e Tipados:** [`AbstractImageIO`](src/anicrop/interfaces/io.py) (`read`, `write`, `get_size`) e [`SaveOptions`](src/anicrop/interfaces/io.py) para controle estrito de qualidade, compressão, DPI e transparência.
   - **Multi-Backend de Alta Performance:**
-    - [`PyvipsBackend`](file:///home/gui/python/anicrop/src/anicrop/io/vips.py): Backend padrão nativo em C/SIMD com streaming e subamostragem `shrink` direta no decoder (speedup de **$58\times$ em WebP 1080p** e **$2.6\times$ em PNG 4K**).
-    - [`OpenCVBackend`](file:///home/gui/python/anicrop/src/anicrop/io/opencv.py): Backend modular com funções puras especializadas e fallback automático caso a `libvips` não esteja instalada no sistema.
-  - **Gerenciamento e Roteamento:** [`set_default_backend`](file:///home/gui/python/anicrop/src/anicrop/io/registry.py), [`get_default_backend`](file:///home/gui/python/anicrop/src/anicrop/io/registry.py) e seleção pontual por chamada (`Image.open(..., backend="opencv")`).
+    - [`PyvipsBackend`](src/anicrop/io/vips.py): Backend padrão nativo em C/SIMD com streaming e subamostragem `shrink` direta no decoder (speedup de **$58\times$ em WebP 1080p** e **$2.6\times$ em PNG 4K**).
+    - [`OpenCVBackend`](src/anicrop/io/opencv.py): Backend modular com funções puras especializadas e fallback automático caso a `libvips` não esteja instalada no sistema.
+  - **Gerenciamento e Roteamento:** [`set_default_backend`](src/anicrop/io/registry.py), [`get_default_backend`](src/anicrop/io/registry.py) e seleção pontual por chamada (`Image.open(..., backend="opencv")`).
 
 - **Arquitetura de Composição de Camadas (`anicrop.composition`):**
   - **Clonagem Profunda Isolada com Zero-Copy:** `clone_layer`, `clone_group` e `clone_node` duplicam inteiramente matrizes afins 3x3, compositores (`Composer`), buffers de máscara e instâncias de `BoundEffect`, compartilhando com segurança os buffers pesados de pixels (`EditLayer.image`) por referência.
@@ -295,6 +295,12 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Política Unificada (`anicrop.history`):** Um único conceito `HistoryPolicy` (`NormalPolicy`, `AtomicPolicy`, `ChainPolicy`, `MergeContinuousPolicy`, `GroupActionPolicy`, `DisabledPolicy`, `ForbiddenPolicy`) com `execute(...)`, usado igualmente no contrato `history_spec()` (`Track(command, policy)`) e nos blocos `with` (`use_policy`, `normal`, `merge_continuous`, `group_action`, `chain`, `disabled`, `atomic`, `transaction`) em qualquer granularidade (global, classe/MRO, instância/objeto ou atributo/método). Zero persistência de overrides, selamento imediato via `GlobalHistory.run()`, `ChainPolicy` sem `__del__`, rollback atômico sob `disabled()` e `undo_empty()`/`redo_empty()` puros.
   - **Núcleo de Comandos Enxuto (`anicrop.command`):** Zero imports do domínio e zero código legado. 5 comandos genéricos (`AttrCommand` com `_UNSET` suportando `None`, `FieldSnapshotCommand.for_fields`, `CollectionCommand`/`.on_attr`, `SliceCommand`, `MacroCommand`) + 3 especialistas (`ReparentCommand` com suporte a `kwargs`, `ContainerOrderCommand` para `reverse(recursive=True)`/vazio, `GeometryCommand`).
   - **Proxies Dinâmicos Unificados (`anicrop.reactive`):** Reduzido de 12 arquivos (`reactive/*` + `proxy.py`) para apenas 3 arquivos (`base.py`, `registry.py`, `__init__.py`) com 2 bases concretas (`HistoryProxy` e `CollectionProxy`) e geração dinâmica `ProxyRegistry.proxy_class_for(cls)` com registro automático em `ABCMeta` ancestrais e zero `if/elif` sobre tipos de política. Classes escalares (`Canvas`, `Effect`, `BlurFilter`, `EditLayer`) mantêm 0 linhas de código de histórico.
+
+- **Hardening de Cache, Renderização Thread-Safe, Multi-Dtype, Precisão e Persistência:**
+  - **`LayerCache` via Views Efêmeras (`CachedLayerView` / `CachedGroupView`):** Zero monkeypatch na `Layer` original; `cache.wrap(..., surface=surface)` roda apenas na entrada do render após `freeze_geometry`, mantendo `SceneTraverser` e `render_area` 100% agnósticos ao cache. Invalidação completa por `RenderKey` (zoom da Viewport, moldura/offset do `Layout`, formato, dtype, padding de efeitos e recorte de borda/máscara) e liberação determinística `.close()` de buffers próprios. Contrato documentado de imutabilidade de `EditLayer.image`.
+  - **Pipeline de Renderização Thread-Safe:** `ScratchBuffer` herda de `threading.local` (isolamento nativo em C por thread sem boilerplate no `render.py`), `render_area` não muta `layer._opacity_mask` (máscara de oclusão calculada localmente em `SceneTraverser._traverse` usando `frame.targ_region`), e `freeze_geometry` é reentrante/thread-safe via `_freeze_depth` com lock apenas na entrada/saída.
+  - **Consistência Multi-Dtype (`uint8`/`uint16`/`float32`) & Precisão:** Helpers centrais (`dtype_max_value`, `opaque_alpha_for_dtype`, `cast_to_dtype`) em `color.py` aplicados em `color.py`, `mask.py` (incluindo `BGR`/`BGRA`/`RGBX`/`PRGBA` e guarda `has_alpha`), `filter.py` (`strength < 1.0`), `io/opencv.py` (JPEG) e todos os fallbacks NumPy de `blend.py`. Kernel Cython `_blend_normal_u8` corrigido para erro `<= 1` em toda a grade 256×256 de alfas e opacidades fracionárias. Álgebra de matrizes 3×3 migrada para `float64` (drift `360x1° < 1e-10`).
+  - **Persistência Preguiçosa e Segura (`ScratchDiskManager`):** Inicialização 100% lazy (zero efeito colateral no `import anicrop`), limpeza de workspaces órfãos protegida por lock exclusivo de arquivo (`.anicrop.lock` via `fcntl.flock` / `msvcrt.locking`) e checagem de espaço em `save_array()`.
 
 
 

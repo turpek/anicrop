@@ -10,7 +10,7 @@ A `BaseLayer` é a classe abstrata da qual tanto `Layer` quanto `GroupLayer` her
 
 - **Atributos de Composição**: `opacity` (0.0 a 1.0), `blend_mode` (enum `BlendMode`), `visible` (`bool`) e `name` (`str`).
 - **Transformações Matriciais**: Mantém a propriedade `transform` que retorna o compositor mutável (`ComposerRel`), já instanciado no `__init__`.
-- **Estratégias de Layout**: Mantém o controlador `layout` (`@layout.setter`) para delegar a resolução da geometria para estratégias espaciais (ex: `FitGeometry`).
+- **Estratégias de Geometria e Layout**: Expõe a propriedade `layout` (motor espacial `LayoutStrategy`) e o controlador `control` / `frame` (`@frame.setter`) para delegar a resolução da geometria para estratégias espaciais (ex: `FitGeometry`).
 - **Navegação Hierárquica (`NodeContainerProtocol`)**: Mantém a referência `_parent_inverse` (matriz inversa do contêiner pai) e a interface do protocolo de nós da árvore espacial.
 
 ### Uso Idiomático da Propriedade `transform`
@@ -64,31 +64,30 @@ Os pixels originais da imagem nunca são modificados diretamente. Toda alteraç�
 - **Descrição**: Calcula e retorna o Axis-Aligned Bounding Box (AABB) real da camada no espaço global do Canvas após a aplicação de todas as transformações (rotação, escala, translação e matrizes de grupos pais).
 - **Retorno**: `Region` — A região delimitadora no espaço do Canvas.
 
-#### `@property image -> Image`
-- **Descrição**: Retorna o objeto `Image` do `EditLayer` principal (base) contido na camada.
-- **Retorno**: `Image` — Os pixels base da camada.
-
-#### `@property canvas_size -> tuple[int, int]`
-- **Descrição**: Retorna o tamanho do Canvas associado ou, caso não haja Canvas definido, a dimensão da própria região da camada `(width, height)`.
-- **Retorno**: `tuple[int, int]`.
+#### `@property edits -> EditStack`
+- **Descrição**: Expõe a pilha ordenada de patches de edição (`EditLayer`) da camada (o primeiro edit corresponde à imagem base quando criada via `Layer(img)`).
+- **Retorno**: `EditStack`.
 
 #### `@property format -> ImageFormat`
-- **Descrição**: Retorna o formato de imagem (RGBA, RGB, GRAY, etc.) dos dados contidos no layer.
+- **Descrição**: Retorna ou define o formato de imagem (RGBA, RGB, GRAY, etc.) da camada.
 - **Retorno**: `ImageFormat`.
 
-#### `add_edit(image: Image, region: Region, blend_mode: BlendMode = BlendMode.NORMAL) -> None`
-- **Descrição**: Adiciona uma nova edição/patch (`EditLayer`) à fila da camada. Isso permite aplicar modificações em áreas locais da camada sem destruir a imagem original.
+#### `add_edit(image: Image, region: Region | None = None, blend_mode: BlendMode = BlendMode.NORMAL, name: str | None = None, visible: bool = True, global_matrix: np.ndarray | None = None) -> EditLayer`
+- **Descrição**: Adiciona uma nova edição/patch (`EditLayer`) à fila da camada sem destruir os pixels originais.
 - **Parâmetros**:
   - `image` (`Image`): Imagem contendo os pixels do patch.
-  - `region` (`Region`): Região local onde o patch deve ser aplicado.
+  - `region` (`Region | None`): Região local onde o patch deve ser aplicado (padrão: região da imagem).
   - `blend_mode` (`BlendMode`): Modo de mesclagem do patch com a camada base.
-- **Retorno**: `None`.
+  - `name` (`str | None`): Nome opcional do edit.
+  - `visible` (`bool`): Visibilidade inicial do patch.
+  - `global_matrix` (`np.ndarray | None`): Matriz global opcional para ancoragem relativa.
+- **Retorno**: `EditLayer`.
 
 ---
 
 ## 3. Máscaras e Sistema de Efeitos (`anicrop.mask`, `anicrop.effect`, `anicrop.filter`)
 
-Tanto `Layer` quanto `GroupLayer` (através de `BaseLayer`) suportam máscara não-destrutiva única e uma fila de efeitos de pós-processamento. *(Para o guia detalhado, consulte [docs/effect.md](file:///home/gui/python/anicrop/docs/effect.md)).*
+Tanto `Layer` quanto `GroupLayer` (através de `BaseLayer`) suportam máscara não-destrutiva única e uma fila de efeitos de pós-processamento. *(Para o guia detalhado, consulte [docs/effect.md](effect.md)).*
 
 ### 3.1. Gerenciamento de Máscara Única em `BaseLayer`
 
@@ -115,21 +114,23 @@ doc.history.undo()  # Restaura o buffer de pixels anterior
 
 ---
 
-### 3.2. O Protocolo `Effect` (`anicrop.effect.Effect`)
+### 3.2. A Classe Abstrata `Effect` (`anicrop.effect.Effect`)
 
-O protocolo `Effect` é estritamente puro e desacoplado, sem estado espacial interno:
+A classe abstrata `Effect(ABC)` define o contrato de efeitos puros e desacoplados, sem estado espacial interno:
 
 ```python
-@runtime_checkable
-class Effect(Protocol):
+class Effect(ABC):
+    @abstractmethod
     def get_padding(self) -> tuple[int, int, int, int]:
         """Retorna a margem de expansão (top, right, bottom, left) necessária."""
         ...
 
+    @abstractmethod
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         """Processa e transforma o buffer de imagem recebendo a matriz afim ativa."""
         ...
 
+    @abstractmethod
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
         """Tenta combinar este efeito com outro compatível."""
         ...

@@ -66,14 +66,14 @@ A classe `Image` garante a integridade dos dados de imagem (validação de forma
 - **Retorno**: `np.ndarray` — Matriz NumPy pronta para o OpenCV.
 
 #### `from_bgr(data: np.ndarray, target_format: ImageFormat | None = None, threshold_pixels: int | None = ...) -> Image` *(Class Method)*
-- **Descrição**: Construtor de fábrica para injetar diretamente frames do OpenCV (`numpy.ndarray` em BGR, BGRA ou escala de cinza de 1 ou 2 canais) no motor `anicrop`. Realiza a conversão de canais em tempo $O(1)$ para a ordem canônica (`RGB` / `RGBA` / `GRAY`), com suporte a auto-detecção ou conversão explícita para `target_format`. Compatível com múltiplos dtypes (`uint8`, `uint16`, `float32`) e chaveamento transparente para `MMapBuffer` em disco quando o tamanho exceder `threshold_pixels`.
+- **Descrição**: Construtor de fábrica para injetar diretamente frames do OpenCV (`numpy.ndarray` em BGR, BGRA ou escala de cinza de 1 ou 2 canais) no motor `anicrop`. Quando `target_format is None`, auto-detecta `BGR` (3 canais) e `BGRA` (4 canais) **100% Zero-Copy** (sem `cv2.cvtColor`), ou converte explicitamente quando `target_format` for fornecido. Compatível com múltiplos dtypes (`uint8`, `uint16`, `float32`) e chaveamento transparente para `MMapBuffer` em disco quando o tamanho exceder `threshold_pixels`.
 - **Parâmetros**:
   - `data` (`np.ndarray`): Matriz NumPy 2D ou 3D no padrão OpenCV (ex: retorno de `cv2.VideoCapture.read()`, `cv2.imread()`).
   - `target_format` (`ImageFormat | None`): Formato de destino desejado. Se `None`, auto-detecta:
     - 1 canal (`(H, W)` ou `(H, W, 1)`) $\rightarrow$ `ImageFormat.GRAY`
     - 2 canais (`(H, W, 2)`) $\rightarrow$ `ImageFormat.GRAY_ALPHA`
-    - 3 canais (`(H, W, 3)` BGR) $\rightarrow$ `ImageFormat.RGB`
-    - 4 canais (`(H, W, 4)` BGRA) $\rightarrow$ `ImageFormat.RGBA`
+    - 3 canais (`(H, W, 3)` BGR) $\rightarrow$ `ImageFormat.BGR` *(Zero-Copy)*
+    - 4 canais (`(H, W, 4)` BGRA) $\rightarrow$ `ImageFormat.BGRA` *(Zero-Copy)*
   - `threshold_pixels` (`int | None`): Limite de pixels antes de paginar em disco (`MMapBuffer`). Se omitido, herda `config.memory_threshold`.
 - **Retorno**: `Image` — Nova instância pronta para composição, transformações e renderização no `anicrop`.
 - **Exemplo de Uso**:
@@ -84,7 +84,7 @@ A classe `Image` garante a integridade dos dados de imagem (validação de forma
 
   ret, frame = cap.read()
   if ret:
-      # 1. Auto-detecção (BGR -> RGB):
+      # 1. Auto-detecção Zero-Copy (mantém BGR nativamente):
       img = Image.from_bgr(frame)
 
       # 2. Conversão explícita para RGBA (com canal alfa preenchido):
@@ -133,15 +133,6 @@ A classe `Image` garante a integridade dos dados de imagem (validação de forma
   - `invert` (`bool`): Se `False` (padrão), preenche a área interna da região. Se `True`, preenche a área externa (inversão da seleção), ideal para limpar bordas ou molduras externas.
   - `alpha_only` (`bool`): Se `True` e a imagem possui canal alfa (`self.has_alpha is True`), preenche **exclusivamente o canal alfa** (`channel = -1`), preservando 100% das cores originais (RGB) para prevenir o efeito de franja escura (*dark halo*) em transformações afins ou interpolações subsequentes. Se a imagem não possui canal alfa, aplica o fallback natural preenchendo todos os canais com `fill_value`. Se `False` (padrão), preenche todos os canais.
 - **Retorno**: `bool` — `True` se pixels foram alterados, ou `False` se a região não intersecta a imagem.
-
-#### Métodos de Interoperabilidade com OpenCV (Zero-Copy):
-- `from_bgr(data: np.ndarray, target_format: ImageFormat | None = None, threshold_pixels: int | None = ...) -> Image` *(Class Method)*:
-  - Cria uma `Image` a partir de uma matriz no padrão OpenCV.
-  - Quando `target_format is None`, auto-detecta: 3 canais geram `ImageFormat.BGR` e 4 canais geram `ImageFormat.BGRA` **100% Zero-Copy** (sem chamadas intermediárias a `cv2.cvtColor`).
-  - Se `target_format` for fornecido explicitamente (ex: `ImageFormat.RGB`), realiza a conversão solicitada.
-- `bgr(region: Region | EllipsisType = ...) -> np.ndarray`:
-  - Extrai a matriz NumPy da região convertida para o layout BGR/BGRA esperado pelo OpenCV.
-  - Para imagens nos formatos `ImageFormat.BGR` e `ImageFormat.BGRA`, retorna a view do slice diretamente **sem cópia de memória** (`np.shares_memory is True`).
 
 #### Propriedades de Dimensão e Metadados:
 - `@property size -> tuple[int, int]`: Retorna `(width, height)` da imagem em pixels.
@@ -195,7 +186,7 @@ import anicrop
 import numpy as np
 
 # Consulta as configurações atuais:
-print(anicrop.config.backend)  # Padrão: "opencv" (ou "vips")
+print(anicrop.config.backend)  # Padrão: "vips" (com fallback automático para "opencv")
 print(anicrop.config.memory_threshold)  # Padrão: 67108864 pixels (64 MP)
 print(anicrop.config.min_disk_headroom)  # Padrão: 134217728 bytes (128 MB)
 print(anicrop.config.dtype)  # Padrão: np.uint8
@@ -249,7 +240,8 @@ Ao criar instâncias de `MMapBuffer` (quando uma imagem excede `config.memory_th
 - **Exemplo de Uso**:
   ```python
   import anicrop
-  from anicrop import InterpMode, ScratchBuffer
+  from anicrop import ScratchBuffer
+  from anicrop.enums import InterpMode
 
   img = anicrop.Image.open("asset.png")
 

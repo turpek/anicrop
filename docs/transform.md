@@ -127,7 +127,7 @@ Para transformar diretamente uma instância de `Image` (rotação e escala) sem 
 
 ```python
 import anicrop
-from anicrop import InterpMode
+from anicrop.enums import InterpMode
 
 img = anicrop.Image.open("frame.png")
 

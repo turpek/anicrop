@@ -16,23 +16,24 @@ O sistema atinge até **$10.5\times$ de aceleração** (elevando taxas de ~12 FP
 ```
                   ┌────────────────────────────────────────────────────────┐
                   │                       LayerCache                       │
-                  │   - _states: WeakKeyDictionary[Layer, State]           │
-                  │   - register(layer) / unregister(layer)                │
-                  │   - is_dirty(layer) / set_baked(layer, image)          │
+                  │   - _states: WeakKeyDictionary[Layer, LayerFrameState] │
+                  │   - register(layer) / unregister(layer) / clear/close  │
+                  │   - wrap(target, effective_region, surface)            │
+                  │   - is_dirty(layer, surface) / set_baked(layer, image) │
                   └───────────────────────────┬────────────────────────────┘
                                               │
-                              Cria escopo temporário no render
+                         Cria views efêmeras na entrada do render
                                               │
                                               ▼
                   ┌────────────────────────────────────────────────────────┐
-                  │                    LayerCacheScope                     │
-                  │   - with cache(container, effective_region):           │
-                  │   - Filtra camadas 100% contidas na região efetiva     │
-                  │   - Troca contexto: _activate_layer                    │
+                  │          CachedLayerView / CachedGroupView             │
+                  │   - Zero monkeypatch na Layer original (thread-safe!)  │
+                  │   - Filtra camadas 100% contidas na effective_region   │
+                  │   - Valida RenderKey (zoom, moldura, fmt, dtype, pad)  │
                   │   - Expõe apenas edits pendentes sobre o baked_warp    │
                   └───────────────────────────┬────────────────────────────┘
                                               │
-                              Durante o pipeline de render
+                               Durante o pipeline de render
                                               │
                                               ▼
                   ┌────────────────────────────────────────────────────────┐
@@ -40,14 +41,14 @@ O sistema atinge até **$10.5\times$ de aceleração** (elevando taxas de ~12 FP
                   │   - baked_warp: Image | None (warp afim 2x2)           │
                   │   - baked_effects: Image | None (filtros estáticos)    │
                   │   - matrix_2x2_bytes: bytes | None (memcmp O(1))       │
-                  │   - baked_effects_snapshot: tuple (Cacheable snapshot) │
-                  │   - baked_edits_snapshot: tuple[tuple[int, bool, BM]]  │
+                  │   - baked_render_key: RenderKey | None                 │
+                  │   - baked_effects_snapshot / baked_edits_snapshot      │
                   └────────────────────────────────────────────────────────┘
 ```
 
-1. **`LayerCache`**: Fachada central e repositório de estados registrados. Utiliza `WeakKeyDictionary` para indexar camadas, garantindo que o descarte de uma camada pelo usuário libere imediatamente todos os buffers pesados de imagem sem necessidade de desregistro manual.
-2. **`LayerFrameState`**: Contêiner de estado de alta densidade que armazena referências a buffers rasterizados e snapshots de primitivos (tuplas de inteiros e bytes), sem reter instâncias completas de objetos pesados.
-3. **`LayerCacheScope`**: Gerenciador de contexto ativado automaticamente pelo renderizador (`CanvasRender`, `ViewportRender`). Modula o fatiamento de edits pendentes e restaura a integridade da camada ao término do frame sem criar referências circulares fortes.
+1. **`LayerCache`**: Fachada central e repositório de estados registrados. Utiliza `WeakKeyDictionary` para indexar camadas e libera deterministicamente buffers próprios via `.close()` em invalidações, `unregister()`, `clear()` e `close()`.
+2. **`LayerFrameState`**: Contêiner de estado de alta densidade que armazena referências a buffers rasterizados, `RenderKey` e snapshots de primitivos/weakrefs.
+3. **`CachedLayerView` / `CachedGroupView`**: Views efêmeras criadas exclusivamente nos pontos de entrada de renderização (`render_scene`, `render_patch`, `render_layer`) logo após `freeze_geometry`, mantendo `SceneTraverser` e `render_area` 100% agnósticos ao cache e sem jamais mutar `Layer._edits`, `Layer._effects` ou `Layer.background`. Isso permite renderizar a mesma cena concorrentemente em múltiplas threads (ex: `CanvasRender` + `ViewportRender`) cada uma com seu próprio `LayerCache`.
 
 ---
 
@@ -66,33 +67,15 @@ Em loops interativos a 60–120 FPS, utilizar verificações tradicionais do Num
 
 O `LayerCache` serializa a submatriz $2 \times 2$ para bytes contíguos (`matrix[:2, :2].tobytes()`) e compara diretamente em nível de memória C (`memcmp`):
 
-```python
-def is_dirty(self, layer: Layer) -> bool:
-    if layer not in self._states:
-        return True
-    status = self._states[layer]
-    if status.baked_warp is None or status.matrix_2x2_bytes is None:
-        return True
-    if layer.matrix[:2, :2].tobytes() != status.matrix_2x2_bytes:
-        return True
-    if len(layer._edits) != len(status.baked_edits_snapshot):
-        return True
-    for (saved_ref, saved_vis, saved_blend), current in zip(
-        status.baked_edits_snapshot, layer._edits
-    ):
-        if (
-            saved_ref() is not current
-            or current.visible != saved_vis
-            or current.blend_mode != saved_blend
-        ):
-            return True
-    return False
-```
+### Invalidação por `RenderKey` e Submatriz $2 \times 2$:
 
-### Resultados de Desempenho:
-* **Latência Reduzida:** De ~6.500 ns para **~15 a 105 ns** ($60\times$ a $400\times$ mais rápido).
-* **Translação Pura (Pan / Câmera):** A submatriz $2 \times 2$ é idêntica; o buffer `baked_warp` é reaproveitado em $O(1)$ sem re-amostragem de pixels.
-* **Rotação ou Escala (Zoom / Giro):** Os bytes divergem, disparando novo warp afim no frame.
+Além da comparação `memcmp` de `matrix[:2, :2].tobytes()` (~15–105 ns), o cache monitora uma `RenderKey` completa na entrada de `cache.wrap(..., surface=surface)`:
+- Dimensões da moldura lógica (`layer.global_region.size`, `layer.control._offset` — cobrindo `layer.layout.resize_bounds` / `fit`);
+- Formato e profundidade de bits (`layer.format`, `dtype` do primeiro edit visível);
+- Padding agregado de efeitos (`layer._effects.get_padding()`);
+- Escala de câmera da `Viewport` (`zoom` / `fit_scale`) e tamanho de recorte contra a borda da superfície ou máscara ativa.
+
+Assim, translações puras da camada ou *pan* na `Viewport` (mantendo a camada sem recorte variável) reaproveitam o `baked_warp` em $O(1)$, enquanto mudanças de zoom, formato, dtype, moldura ou bordas da superfície invalidam e fecham o buffer anterior deterministicamente.
 
 ---
 
@@ -139,33 +122,28 @@ Isso garante simultaneamente:
 
 ---
 
-## 4. Snapshots Leves de Edições Locais (`snapshot_edit`)
+## 4. Snapshots Leves de Edições Locais (`snapshot_edit`) e Contrato de Imutabilidade
 
-Na arquitetura do `anicrop`, um `EditLayer` representa um patch de edição com imagem, região e matriz fixas. Os **únicos** atributos mutáveis de um `EditLayer` após sua criação são:
-1. `visible: bool`
-2. `blend_mode: BlendMode`
+Na arquitetura do `anicrop`, um `EditLayer` representa um patch de edição com **imagem (`EditLayer.image`), região e matriz imutáveis por contrato**. Os únicos atributos mutáveis rastreados de um `EditLayer` após sua criação são `visible` e `blend_mode` (expostos via `EditLayer.cache_state()`).
 
-### Eliminação de Acumuladores Paralelos e Vazamentos de Buffer:
-
-Em versões anteriores, o cache acumulava instâncias de `EditLayer` em listas paralelas via monkey-patching em `add_edit`. Isso falhava ao realizar Undo/Redo no histórico e retinha referências fortes para imagens pesadas.
-
-A arquitetura atual utiliza `snapshot_edit`:
+> [!IMPORTANT]
+> **Contrato de Imutabilidade de `EditLayer.image`:** Os pixels internos de um `EditLayer` não devem ser mutados *in-place* (ex: `edit.image[...] = ...`) após registrados na camada. Mutações diretas no `ndarray` subjacente não são rastreadas pelo `LayerCache`; para alterar pixels de uma camada em cache, adicione um novo `EditLayer`, substitua o item em `layer.edits` ou chame `cache.clear()`.
 
 ```python
-def snapshot_edit(edit: EditLayer) -> tuple[ref[EditLayer], bool, BlendMode]:
-    return (ref(edit), edit.visible, edit.blend_mode)
+def snapshot_edit(edit: EditLayer) -> tuple[ref[EditLayer], dict[str, Any]]:
+    return (ref(edit), edit.cache_state())
 ```
 
 ### Mecânica de Operação:
-1. **Zero Retenção de Imagens & Imunidade a Colisão:** O snapshot armazena apenas uma tupla com referência fraca e dois primitivos `(ref(edit), visible, blend_mode)`. A referência fraca garante que o descarte de um edit e alocação de outro no mesmo endereço de memória CPython (`id()`) nunca gere falsos positivos. Se a camada for descartada, buffers são liberados imediatamente pelo GC.
+1. **Zero Retenção de Imagens & Imunidade a Colisão:** O snapshot armazena uma referência fraca e o dicionário de estado `(ref(edit), cache_state)`. A referência fraca garante que o descarte de um edit e alocação de outro no mesmo endereço de memória CPython (`id()`) nunca gere falsos positivos.
 2. **Renderização Incremental de Edits & Fast-Path:**
-   Quando `baked_warp` está assado com $N$ edits, os edits excedentes ($M > N$) são expostos como fatia limpa (`layer._edits[N:]`) durante o frame do cache e compostos sobre o `baked_warp`. Em casos de Fast-Path (onde o renderizador não chama `background`), o `CacheEffect` invoca `layer.background(...)` para mesclar o edit transformado sobre a base pré-assada.
-3. **Sincronização Canônica no Ciclo de Vida (`__exit__`):**
-   Ao final do frame, o método `_deactivate_layer` sincroniza `status.baked_edits_snapshot`, impedindo mesclagens repetidas em frames subsequentes.
+   Quando `baked_warp` está assado com $N$ edits, a `CachedLayerView` expõe apenas a fatia excedente (`EditStack(layer._edits[N:])`) durante o render sem alterar `layer._edits`. Em casos de Fast-Path (onde o renderizador não chama `background`), o `CacheEffect` invoca `bg_fn(...)` para mesclar o edit transformado sobre a base pré-assada.
+3. **Atualização Atômica no `CacheEffect.apply`:**
+   Assim que o `baked_warp` é capturado, `CacheEffect.apply` atualiza `status.baked_edits_snapshot` e `status.baked_render_key`, impedindo mesclagens repetidas em frames subsequentes.
 4. **Detecção Instantânea de Undo/Redo:**
-   Se a contagem de edits diminuir (`len(layer._edits) < N`), ou se qualquer um dos edits pré-assados tiver sua instância, modo de mesclagem ou visibilidade alterados (`saved_ref() is not current`), o cache detecta a divergência via `zip(status.baked_edits_snapshot, layer._edits)`, invalida o `baked_warp` e recompõe a base do zero.
-5. **Falha Segura no Escopo (`Fail-Safe`):**
-   O `LayerCacheScope.__enter__` é protegido por bloco `try/except`, garantindo que qualquer exceção durante a ativação restaure imediatamente todas as camadas previamente ativadas.
+   Se a contagem de edits diminuir (`len(layer._edits) < N`), ou se qualquer um dos edits pré-assados tiver sua instância, modo de mesclagem ou visibilidade alterados (`saved_ref() is not current`), o cache detecta a divergência, libera os buffers antigos via `release_all()` e recompõe a base do zero.
+5. **Preservação de Padding em Hits Quentes:**
+   `CacheEffect.get_padding()` delega para `layer._effects.get_padding()`, garantindo que hits quentes de `baked_effects` preservem a expansão geométrica de filtros como `BlurFilter`.
 
 ---
 
@@ -176,8 +154,8 @@ Para garantir que o motor possa ser utilizado em processos de longa duração se
 - **Tabela de Estados com Referência Fraca:**
   `LayerCache._states` é implementado como `weakref.WeakKeyDictionary[Layer, LayerFrameState]`.
   Quando uma camada é removida de um contêiner e de todas as referências do aplicativo, sua entrada na tabela e todos os seus buffers assados (`baked_warp`, `baked_effects`) são expurgados automaticamente pelo Garbage Collector.
-- **Eliminação de Referências Circulares (`orig_*`):**
-  Todos os atributos legados de *bound methods* que retinham referências cíclicas fortes para `Layer` foram eliminados. A restauração de métodos ocorre diretamente sobre o `__dict__` da instância, permitindo que a hierarquia retome o despacho original sem criar âncoras na memória.
+- **Liberação Determinística (`clear()` / `close()` / `unregister()`):**
+  Buffers próprios (`owns_baked_warp=True` e `baked_effects` distintos do warp) têm `.close()` invocado imediatamente ao serem substituídos ou descartados, liberando arquivos `MMapBuffer` sem aguardar o GC. Buffers externos injetados via `set_baked()` mantêm `owns_baked_warp=False` e nunca são fechados pelo cache.
 
 ---
 
@@ -193,19 +171,20 @@ Para garantir gerenciamento atômico e rastreabilidade total de modificações:
 
 ## 7. Isolamento Contextual em Patches (`render_patch` & `effective_region`)
 
-Ao renderizar recortes parciais através de `render_patch(..., view_region=...)`, o renderizador calcula a `effective_region = surface.region & view_region` e a injeta no `LayerCacheScope`.
+Ao renderizar recortes parciais através de `render_patch(..., view_region=...)`, o renderizador calcula a `effective_region = surface.region & view_region` e a repassa a `cache.wrap(container, effective_region=effective_region, surface=surface)`.
 
 ### Regra de Preservação de Integridade:
-Uma camada só tem seu contexto ativado e seus métodos interceptados se a interseção com a região efetiva **não alterar o seu tamanho geométrico** (`layer.global_region`):
+Uma camada só é envolvida em `CachedLayerView` se a interseção com a região efetiva **não alterar o seu tamanho geométrico expandido** (`expand_bounds(layer.global_region, layer)`):
 
 ```python
-if self._effective_region is not None:
-    if not self._effective_region.overlaps(layer.global_region):
-        continue
-    if (layer.global_region & self._effective_region).size != layer.global_region.size:
+if effective_region is not None:
+    layer_bounds = expand_bounds(raw.global_region, raw)
+    if not effective_region.overlaps(layer_bounds):
+        return target
+    if (layer_bounds & effective_region).size != layer_bounds.size:
         # A camada está parcialmente cortada pela borda do patch.
-        # O contexto de cache NÃO é ativado para este layer!
-        continue
+        # Retorna a camada original sem cache!
+        return target
 ```
 
 ### Garantias do Mecanismo:
@@ -281,8 +260,9 @@ assert not cache.is_dirty(layer)  # Submatriz 2x2 idêntica (memcmp O(1))
 renderer.render_scene([layer], canvas, cache=cache)
 
 # Frame 3: Mutação de parâmetro de efeito (detectada via protocolo Cacheable)
-blur.radius = 8.0
-# baked_warp é preservado; apenas baked_effects é re-assado no render
+blur.radius_x = 8.0
+blur.radius_y = 8.0
+# Como o padding do blur mudou, baked_warp e baked_effects são recompostos com segurança
 renderer.render_scene([layer], canvas, cache=cache)
 
 # Frame 4: Rotação geométrica (Invalida a submatriz 2x2)
@@ -296,7 +276,6 @@ renderer.render_scene([layer], canvas, cache=cache)
 
 ## 11. Compatibilidade com Proxies e Sistema de Histórico
 
-Quando a cena é orquestrada através do `Document(history=True)` ou instâncias de proxies reativos (`ProxyLayer`, `LayerStackProxy`):
+Quando a cena é orquestrada através do `Document(history=True)` ou instâncias de proxies dinâmicos (`HistoryProxy`, `CollectionProxy`):
 - O `LayerCache` desempacota automaticamente as camadas e contêineres recebidos via `getattr(item, "_target", item)`.
-- As injeções efêmeras de desempenho (como o monkey-patch de `layer.background` no `LayerCacheScope`) operam estritamente sobre as instâncias de domínio puras, sem acionar interceptores de `__setattr__`.
-- Isso previne a injeção de comandos fantasmas no `GlobalHistory` e assegura que chamadas de `undo()` e `redo()` preservem exatidão de pixels e velocidade máxima sob cache.
+- Como o cache opera apenas criando `CachedLayerView` / `CachedGroupView` efêmeras na entrada do render (sem mutar a camada original), nenhum interceptor de histórico é acionado e nenhum comando fantasma entra no `GlobalHistory`.

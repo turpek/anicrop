@@ -6,7 +6,7 @@ Este documento consolida as métricas oficiais de desempenho do motor gráfico `
 
 ## 1. Benchmark de Matrizes e Geometria (`freeze_geometry`)
 
-- **Script:** [`scripts/benchmark_matrix_strategies.py`](file:///home/gui/python/anicrop/scripts/benchmark_matrix_strategies.py) e [`scripts/benchmark_freeze_10k.py`](file:///home/gui/python/anicrop/scripts/benchmark_freeze_10k.py)
+- **Scripts:** `scripts/benchmark_matrix_strategies.py` e `scripts/benchmark_freeze_10k.py`
 - **Metodologia:** Simulação de árvore hierárquica balanceada de grupos e camadas com fator de ramificação 3/4. Avalia o tempo total para executar consultas completas de geometria (`matrix`, `region`, `global_region`) por nó.
 
 ### Resultados Comparativos:
@@ -29,7 +29,7 @@ Este documento consolida as métricas oficiais de desempenho do motor gráfico `
 
 ## 2. Benchmark de Estresse de Renderização (`CanvasRender`)
 
-- **Script:** [`scripts/benchmark_canvas_render_stress.py`](file:///home/gui/python/anicrop/scripts/benchmark_canvas_render_stress.py)
+- **Script:** `scripts/benchmark_canvas_render_stress.py`
 - **Metodologia:** Cena em resolução Full HD ($1920 \times 1080$) com camadas sobrepostas de $400 \times 400$ pixels reais em formato RGBA, contendo rotações aleatórias, escalas, translações e interpolação Lanczos4.
 - **Ambiente:** CPU x86_64, Python 3.12 com OpenCV/NumPy, `ScratchBuffer` zero-copy e Extensões C nativas (`_cy_blend`, `_cy_color`).
 
@@ -47,7 +47,7 @@ Este documento consolida as métricas oficiais de desempenho do motor gráfico `
 
 ## 3. Benchmark de I/O de Imagens (`Image.open` e `Image.save`)
 
-- **Script:** [`scripts/benchmark_image_io.py`](file:///home/gui/python/anicrop/scripts/benchmark_image_io.py)
+- **Script:** `scripts/benchmark_image_io.py`
 - **Metodologia:** Avaliação de throughput (Megapixels/s) e latência média por operação de leitura e gravação em disco para resoluções de $256 \times 256$ (LOD/Ícone) até $3840 \times 2160$ (4K UHD) nos formatos JPEG, PNG e WebP.
 - **Configurações de Teste:** `SaveOptions(quality=90, compression_level=6)`.
 
@@ -93,7 +93,7 @@ Este documento consolida as métricas oficiais de desempenho do motor gráfico `
 
 ## 4. Benchmark de Formatos de Cor e Mesclagem (`PRGBA` e `RGBX`)
 
-- **Script:** [`scripts/benchmark_color_blend_formats.py`](file:///home/gui/python/anicrop/scripts/benchmark_color_blend_formats.py)
+- **Script:** `scripts/benchmark_color_blend_formats.py`
 - **Metodologia:** Avaliação comparativa de latência média por operação de mesclagem (`blend_normal` com opacidade 0.9) entre formatos com alfa (*Straight* `RGBA`, *Premultiplied* `PRGBA` e `RGBX` opaco de 32 bits compilados nativamente em C/OpenMP via Cython), e latência de conversões bidirecionais via `anicrop.color`.
 
 ### 4.1. Mesclagem Normal (`blend_normal` - Extensão C / Cython):
@@ -109,7 +109,7 @@ Este documento consolida as métricas oficiais de desempenho do motor gráfico `
 > [!NOTE]
 > Com os kernels dedicados em Cython (`_cy_blend_normal_prgba` e `_cy_blend_prgba_over_opaque`), o tempo de mesclagem para `PRGBA` em 1080p caiu de **213.39 ms (NumPy)** para **3.62 ms** (ou **1.81 ms** sobre fundo opaco `RGBX`), trazendo um ganho de performance de até **$147\times$** sem comprometer a qualidade visual e eliminando o artefato de *alpha bleeding*.
 
-### 4.2. Velocidade de Conversão de Formatos ([`anicrop.color`](file:///home/gui/python/anicrop/src/anicrop/color.py) - Extensão C / Cython):
+### 4.2. Velocidade de Conversão de Formatos ([`anicrop.color`](../src/anicrop/color.py) - Extensão C / Cython):
 
 | Resolução | `RGBA -> PRGBA` *(Cython C)* | `PRGBA -> RGBA` *(Cython C)* | `RGB -> RGBX` *(Cython C)* | `RGBX -> RGB` *(Cython C)* | Speedup vs NumPy Puro |
 | :--- | :---: | :---: | :---: | :---: | :---: |

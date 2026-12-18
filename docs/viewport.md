@@ -12,13 +12,13 @@ A classe `Viewport` representa o retângulo da janela de exibição (ex: um pain
 
 ### Principais Métodos e Propriedades de `Viewport`
 
-#### `__init__(size: tuple[float, float], fit_scale: float = 1.0, canvas: AbstractCanvas | None = None, bg_color: tuple[int, int, int, int] = (204, 204, 204, 255))`
+#### `__init__(size: tuple[float, float], fit_scale: float = 1.0, canvas: AbstractCanvas | None = None, bg_color: tuple[int, ...] = (204, 204, 204))`
 - **Descrição**: Inicializa a Viewport com a dimensão em pixels da janela de visualização, o fator inicial de ajuste, o Canvas observado e a cor de fundo padrão. Se nenhum canvas for fornecido, cria um Canvas padrão com a dimensão da Viewport.
 - **Parâmetros**:
   - `size` (`tuple[float, float]`): Dimensão da janela de exibição `(width, height)`.
   - `fit_scale` (`float`): Escala inicial de enquadramento (padrão `1.0`).
   - `canvas` (`AbstractCanvas | None`): Instância do Canvas/Superfície observado. Padrão: `None`.
-  - `bg_color` (`tuple[int, int, int, int]`): Cor de fundo em formato RGBA/BGRA `(R, G, B, A)`.
+  - `bg_color` (`tuple[int, ...]`): Cor de fundo em formato RGB/RGBA (padrão `(204, 204, 204)`).
 - **Retorno**: Instância de `Viewport`.
 
 #### `set_canvas(canvas: AbstractCanvas) -> None`

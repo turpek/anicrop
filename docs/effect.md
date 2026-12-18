@@ -134,7 +134,7 @@ blur = BlurFilter(
 
 ## 5. Como Gerenciar Efeitos via `EffectStack` (`layer.effects`)
 
-A propriedade `layer.effects` expõe uma instância especializada de [`EffectStack`](file:///home/gui/python/anicrop/src/anicrop/effect.py), que atua como coleção sequencial e gerenciador do pipeline:
+A propriedade `layer.effects` expõe uma instância especializada de [`EffectStack`](../src/anicrop/effect.py), que atua como coleção sequencial e gerenciador do pipeline:
 
 ```python
 import numpy as np
