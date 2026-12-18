@@ -92,6 +92,7 @@ class GeometryStrategy(ABC):
     _region: Region
 
     def __init__(self) -> None:
+        self._freeze_depth: int = 0
         self._cached_matrix: ndarray | None = None
         self._resolve_matrix = self._direct_matrix
         self._cached_region: Region | None = None
@@ -110,9 +111,11 @@ class GeometryStrategy(ABC):
 
     def _lazy_matrix(self) -> ndarray:
         """Retorna a matriz em snapshot, calculando apenas na 1ª consulta."""
-        if self._cached_matrix is None:
-            self._cached_matrix = self._compute_matrix()
-        return self._cached_matrix
+        cached = self._cached_matrix
+        if cached is None:
+            cached = self._compute_matrix()
+            self._cached_matrix = cached
+        return cached
 
     @property
     def matrix(self) -> ndarray:
@@ -129,9 +132,11 @@ class GeometryStrategy(ABC):
 
     def _lazy_region(self) -> Region:
         """Retorna a região local em snapshot, calculando apenas na 1ª consulta."""
-        if self._cached_region is None:
-            self._cached_region = self._compute_region()
-        return self._cached_region
+        cached = self._cached_region
+        if cached is None:
+            cached = self._compute_region()
+            self._cached_region = cached
+        return cached
 
     @property
     def region(self) -> Region:
@@ -148,9 +153,11 @@ class GeometryStrategy(ABC):
 
     def _lazy_global_region(self) -> Region:
         """Retorna a região global em snapshot, calculando apenas na 1ª consulta."""
-        if self._cached_global_region is None:
-            self._cached_global_region = self._compute_global_region()
-        return self._cached_global_region
+        cached = self._cached_global_region
+        if cached is None:
+            cached = self._compute_global_region()
+            self._cached_global_region = cached
+        return cached
 
     @property
     def global_region(self) -> Region:

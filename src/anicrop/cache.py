@@ -8,6 +8,7 @@ import numpy as np
 from anicrop.container import BaseLayer, Container, GroupLayer
 from anicrop.edit_layer import EditStack
 from anicrop.effect import BoundEffect, Effect, EffectStack
+from anicrop.frame import expand_bounds
 from anicrop.interfaces.cache import AbstractLayerCache, Cacheable
 from anicrop.layer import Layer
 from anicrop.spatial import Point, Region, rect_to_region
@@ -58,7 +59,11 @@ def _compute_surface_key(
 ) -> tuple[tuple[float, float, float, float], Point | None]:
     """Extrai escala da câmera (Viewport) e tamanho efetivo de recorte na superfície."""
     if surface is None:
-        return (1.0, 1.0, 1.0, 1.0), layer.global_region.size
+        bounds = expand_bounds(layer.global_region, layer)
+        return (1.0, 1.0, 1.0, 1.0), bounds.size
+
+    mask = layer.mask
+    has_clip_mask = mask is not None and mask.visible and not mask.invert
 
     if hasattr(surface, "roi_matrix") and hasattr(surface, "fit_matrix"):
         vp: Any = surface
@@ -69,20 +74,34 @@ def _compute_surface_key(
             float(vp._fit.sy),
         )
         m_view = vp.roi_matrix @ vp.fit_matrix()
-        bounds = rect_to_region(
-            calculate_new_rect(m_view @ layer.matrix, layer.region.size)
+        m_total = m_view @ layer.matrix
+        bounds = expand_bounds(
+            rect_to_region(calculate_new_rect(m_total, layer.region.size)),
+            layer,
         )
-        screen_region = Region.from_size(*vp.size)
+        effective_view: Region | None = Region.from_size(*vp.size)
+        if has_clip_mask and mask is not None and effective_view is not None:
+            proj = mask.projected_region(m_total)
+            effective_view = (
+                effective_view & proj if effective_view.overlaps(proj) else None
+            )
         clip_size = (
-            (bounds & screen_region).size if bounds.overlaps(screen_region) else None
+            (bounds & effective_view).size
+            if effective_view is not None and bounds.overlaps(effective_view)
+            else None
         )
         return view_scale, clip_size
 
-    surface_region = surface.region
-    layer_region = layer.global_region
+    effective_view = surface.region
+    if has_clip_mask and mask is not None:
+        proj = mask.projected_region(layer.matrix)
+        effective_view = (
+            effective_view & proj if effective_view.overlaps(proj) else None
+        )
+    layer_region = expand_bounds(layer.global_region, layer)
     clip_size = (
-        (layer_region & surface_region).size
-        if layer_region.overlaps(surface_region)
+        (layer_region & effective_view).size
+        if effective_view is not None and layer_region.overlaps(effective_view)
         else None
     )
     return (1.0, 1.0, 1.0, 1.0), clip_size
@@ -96,6 +115,7 @@ def _compute_render_key(layer: Layer, surface: SurfaceProtocol | None) -> Render
         layer.control._offset,
         layer.format,
         _resolve_layer_dtype(layer),
+        layer._effects.get_padding(),
         view_scale,
         clip_size,
     )
@@ -247,7 +267,7 @@ class CacheEffect(Effect):
         self.has_dynamic_following = has_dynamic_following
 
     def get_padding(self) -> tuple[int, int, int, int]:
-        return (0, 0, 0, 0)
+        return self.layer._effects.get_padding()
 
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
         return None
@@ -544,9 +564,10 @@ class LayerCache(AbstractLayerCache):
             if raw not in self._states:
                 return target
             if effective_region is not None:
-                if not effective_region.overlaps(raw.global_region):
+                layer_bounds = expand_bounds(raw.global_region, raw)
+                if not effective_region.overlaps(layer_bounds):
                     return target
-                if (raw.global_region & effective_region).size != raw.global_region.size:
+                if (layer_bounds & effective_region).size != layer_bounds.size:
                     return target
             return _build_cached_view(raw, self._states[raw], surface=surface)
 

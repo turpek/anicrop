@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import numpy as np
@@ -10,8 +11,8 @@ from anicrop.interfaces.buffer import AbstractScratchBuffer
 from anicrop.spatial import Region
 
 
-class ScratchBuffer(AbstractScratchBuffer):
-    """Buffer temporário reutilizável com alocação preguiçosa sob demanda."""
+class ScratchBuffer(threading.local, AbstractScratchBuffer):
+    """Buffer temporário reutilizável e thread-local com alocação preguiçosa sob demanda."""
 
     def __init__(self) -> None:
         self._image: Image | None = None
