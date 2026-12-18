@@ -6,6 +6,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from anicrop.color import cast_to_dtype
 from anicrop.effect import Effect
 from anicrop.enums import BlurMode
 from anicrop.image import Image
@@ -170,7 +171,7 @@ class BlurFilter(Effect):
                 src_data.astype(np.float32) * (1.0 - self.strength)
                 + processed.astype(np.float32) * self.strength
             )
-            processed = np.clip(blended, 0, 255).astype(np.uint8)
+            processed = cast_to_dtype(blended, image.dtype)
 
         return Image(processed, image.format)
 

@@ -58,17 +58,45 @@ def _ensure_row_contiguous_readonly(arr: np.ndarray) -> np.ndarray:
     return arr if _is_row_contiguous(arr) else np.ascontiguousarray(arr)
 
 
+def dtype_max_value(dtype: np.dtype) -> float:
+    """Retorna o valor máximo nominal do espaço de cor para o dtype informado."""
+    if np.issubdtype(dtype, np.floating):
+        return 1.0
+    if dtype == np.uint16:
+        return 65535.0
+    return 255.0
+
+
+def opaque_alpha_for_dtype(dtype: np.dtype) -> int | float:
+    """Retorna o valor de alfa totalmente opaco compatível com o dtype."""
+    if np.issubdtype(dtype, np.floating):
+        return 1.0
+    if dtype == np.uint16:
+        return 65535
+    return 255
+
+
+def cast_to_dtype(arr: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    """Normaliza com clip (e arredondamento para inteiros) convertendo para o dtype alvo."""
+    if np.issubdtype(dtype, np.floating):
+        return np.clip(arr, 0.0, 1.0).astype(dtype)
+    max_val = dtype_max_value(dtype)
+    return np.clip(np.round(arr), 0.0, max_val).astype(dtype)
+
+
 def _rgba_to_prgba(data: np.ndarray) -> np.ndarray:
     """Pré-multiplica os canais RGB pelo canal alfa (RGBA -> PRGBA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_rgba_to_prgba is not None and data.dtype == np.uint8:
+    dt = data.dtype
+    out = np.empty((h, w, 4), dtype=dt)
+    if _HAS_CY_COLOR and _cy_rgba_to_prgba is not None and dt == np.uint8:
         _cy_rgba_to_prgba(_ensure_row_contiguous_readonly(data), out)
         return out
 
-    alpha = data[..., 3:4].astype(np.float32) / 255.0
+    max_val = dtype_max_value(dt)
+    alpha = data[..., 3:4].astype(np.float32) / max_val
     rgb_f = data[..., :3].astype(np.float32)
-    out[..., :3] = np.clip(np.round(rgb_f * alpha), 0, 255).astype(np.uint8)
+    out[..., :3] = cast_to_dtype(rgb_f * alpha, dt)
     out[..., 3] = data[..., 3]
     return out
 
@@ -76,19 +104,17 @@ def _rgba_to_prgba(data: np.ndarray) -> np.ndarray:
 def _prgba_to_rgba(data: np.ndarray) -> np.ndarray:
     """Desmultiplica os canais RGB pelo canal alfa (PRGBA -> RGBA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_prgba_to_rgba is not None and data.dtype == np.uint8:
+    dt = data.dtype
+    out = np.empty((h, w, 4), dtype=dt)
+    if _HAS_CY_COLOR and _cy_prgba_to_rgba is not None and dt == np.uint8:
         _cy_prgba_to_rgba(_ensure_row_contiguous_readonly(data), out)
         return out
 
+    max_val = dtype_max_value(dt)
     alpha = data[..., 3:4].astype(np.float32)
     safe_alpha = np.where(alpha == 0, 1.0, alpha)
     rgb_f = data[..., :3].astype(np.float32)
-    out[..., :3] = np.clip(
-        np.round((rgb_f * 255.0) / safe_alpha),
-        0,
-        255,
-    ).astype(np.uint8)
+    out[..., :3] = cast_to_dtype((rgb_f * max_val) / safe_alpha, dt)
     out[..., 3] = data[..., 3]
     return out
 
@@ -96,21 +122,22 @@ def _prgba_to_rgba(data: np.ndarray) -> np.ndarray:
 def _rgb_to_rgbx(data: np.ndarray) -> np.ndarray:
     """Adiciona um canal de padding de 32 bits (RGB -> RGBX)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_rgb_to_rgbx is not None and data.dtype == np.uint8:
+    dt = data.dtype
+    out = np.empty((h, w, 4), dtype=dt)
+    if _HAS_CY_COLOR and _cy_rgb_to_rgbx is not None and dt == np.uint8:
         _cy_rgb_to_rgbx(_ensure_row_contiguous_readonly(data), out)
         return out
 
     out[..., :3] = data[..., :3]
-    out[..., 3] = 255
+    out[..., 3] = opaque_alpha_for_dtype(dt)
     return out
 
 
 def _rgbx_to_rgb(data: np.ndarray) -> np.ndarray:
     """Descarta o canal de padding de 32 bits (RGBX -> RGB)."""
-    h, w = data.shape[:2]
-    out = np.empty((h, w, 3), dtype=np.uint8)
     if _HAS_CY_COLOR and _cy_rgbx_to_rgb is not None and data.dtype == np.uint8:
+        h, w = data.shape[:2]
+        out = np.empty((h, w, 3), dtype=np.uint8)
         _cy_rgbx_to_rgb(_ensure_row_contiguous_readonly(data), out)
         return out
 
@@ -134,56 +161,56 @@ def _rgb_to_prgba(data: np.ndarray) -> np.ndarray:
 
 def _prgba_to_rgb(data: np.ndarray) -> np.ndarray:
     """Desmultiplica e descarta o canal alfa (PRGBA -> RGB)."""
-    h, w = data.shape[:2]
-    out = np.empty((h, w, 3), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_prgba_to_rgb is not None and data.dtype == np.uint8:
+    dt = data.dtype
+    if _HAS_CY_COLOR and _cy_prgba_to_rgb is not None and dt == np.uint8:
+        h, w = data.shape[:2]
+        out = np.empty((h, w, 3), dtype=np.uint8)
         _cy_prgba_to_rgb(_ensure_row_contiguous_readonly(data), out)
         return out
 
+    max_val = dtype_max_value(dt)
     alpha = data[..., 3:4].astype(np.float32)
     safe_alpha = np.where(alpha == 0, 1.0, alpha)
     rgb_f = data[..., :3].astype(np.float32)
-    return np.clip(np.round((rgb_f * 255.0) / safe_alpha), 0, 255).astype(np.uint8)
+    return cast_to_dtype((rgb_f * max_val) / safe_alpha, dt)
 
 
 def _rgbx_to_rgba(data: np.ndarray) -> np.ndarray:
-    """Converte RGBX opaco para RGBA definindo o alfa como 255 (RGBX -> RGBA)."""
+    """Converte RGBX opaco para RGBA definindo o alfa opaco compatível com o dtype (RGBX -> RGBA)."""
     out = data.copy()
-    out[..., 3] = 255
+    out[..., 3] = opaque_alpha_for_dtype(data.dtype)
     return out
 
 
 def _rgba_to_rgbx(data: np.ndarray) -> np.ndarray:
     """Converte RGBA para RGBX definindo o 4º canal como padding (RGBA -> RGBX)."""
     out = data.copy()
-    out[..., 3] = 255
+    out[..., 3] = opaque_alpha_for_dtype(data.dtype)
     return out
 
 
 def _rgbx_to_prgba(data: np.ndarray) -> np.ndarray:
     """Converte RGBX opaco para PRGBA com alfa opaco (RGBX -> PRGBA)."""
     out = data.copy()
-    out[..., 3] = 255
+    out[..., 3] = opaque_alpha_for_dtype(data.dtype)
     return out
 
 
 def _prgba_to_rgbx(data: np.ndarray) -> np.ndarray:
     """Desmultiplica PRGBA e converte para RGBX (PRGBA -> RGBX)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 4), dtype=np.uint8)
-    if _HAS_CY_COLOR and _cy_prgba_to_rgbx is not None and data.dtype == np.uint8:
+    dt = data.dtype
+    out = np.empty((h, w, 4), dtype=dt)
+    if _HAS_CY_COLOR and _cy_prgba_to_rgbx is not None and dt == np.uint8:
         _cy_prgba_to_rgbx(_ensure_row_contiguous_readonly(data), out)
         return out
 
+    max_val = dtype_max_value(dt)
     alpha = data[..., 3:4].astype(np.float32)
     safe_alpha = np.where(alpha == 0, 1.0, alpha)
     rgb_f = data[..., :3].astype(np.float32)
-    out[..., :3] = np.clip(
-        np.round((rgb_f * 255.0) / safe_alpha),
-        0,
-        255,
-    ).astype(np.uint8)
-    out[..., 3] = 255
+    out[..., :3] = cast_to_dtype((rgb_f * max_val) / safe_alpha, dt)
+    out[..., 3] = opaque_alpha_for_dtype(dt)
     return out
 
 
@@ -236,9 +263,10 @@ def _rgbx_to_gray(data: np.ndarray) -> np.ndarray:
 def _gray_to_gray_alpha(data: np.ndarray) -> np.ndarray:
     """Adiciona canal alfa opaco a escala de cinza (GRAY -> GRAY_ALPHA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 2), dtype=np.uint8)
+    dt = data.dtype
+    out = np.empty((h, w, 2), dtype=dt)
     out[..., 0] = data if data.ndim == 2 else data[..., 0]
-    out[..., 1] = 255
+    out[..., 1] = opaque_alpha_for_dtype(dt)
     return out
 
 
@@ -250,7 +278,7 @@ def _gray_alpha_to_gray(data: np.ndarray) -> np.ndarray:
 def _gray_alpha_to_rgba(data: np.ndarray) -> np.ndarray:
     """Converte GRAY_ALPHA para RGBA preservando o alfa (GRAY_ALPHA -> RGBA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 4), dtype=np.uint8)
+    out = np.empty((h, w, 4), dtype=data.dtype)
     out[..., :3] = cv2.cvtColor(data[..., 0], cv2.COLOR_GRAY2RGB)
     out[..., 3] = data[..., 1]
     return out
@@ -259,7 +287,7 @@ def _gray_alpha_to_rgba(data: np.ndarray) -> np.ndarray:
 def _rgba_to_gray_alpha(data: np.ndarray) -> np.ndarray:
     """Converte RGBA para GRAY_ALPHA preservando o alfa (RGBA -> GRAY_ALPHA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 2), dtype=np.uint8)
+    out = np.empty((h, w, 2), dtype=data.dtype)
     out[..., 0] = cv2.cvtColor(data[..., :3], cv2.COLOR_RGB2GRAY)
     out[..., 1] = data[..., 3]
     return out
@@ -268,10 +296,12 @@ def _rgba_to_gray_alpha(data: np.ndarray) -> np.ndarray:
 def _gray_alpha_to_prgba(data: np.ndarray) -> np.ndarray:
     """Converte GRAY_ALPHA para PRGBA (GRAY_ALPHA -> PRGBA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 4), dtype=np.uint8)
-    alpha = data[..., 1:2].astype(np.float32) / 255.0
+    dt = data.dtype
+    max_val = dtype_max_value(dt)
+    out = np.empty((h, w, 4), dtype=dt)
+    alpha = data[..., 1:2].astype(np.float32) / max_val
     gray_f = data[..., 0:1].astype(np.float32)
-    premul_gray = np.clip(np.round(gray_f * alpha), 0, 255).astype(np.uint8)
+    premul_gray = cast_to_dtype(gray_f * alpha, dt)
     out[..., :3] = cv2.cvtColor(premul_gray[..., 0], cv2.COLOR_GRAY2RGB)
     out[..., 3] = data[..., 1]
     return out
@@ -291,9 +321,10 @@ def _gray_alpha_to_rgb(data: np.ndarray) -> np.ndarray:
 def _rgb_to_gray_alpha(data: np.ndarray) -> np.ndarray:
     """Converte RGB para GRAY_ALPHA com alfa opaco (RGB -> GRAY_ALPHA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 2), dtype=np.uint8)
+    dt = data.dtype
+    out = np.empty((h, w, 2), dtype=dt)
     out[..., 0] = cv2.cvtColor(data[..., :3], cv2.COLOR_RGB2GRAY)
-    out[..., 1] = 255
+    out[..., 1] = opaque_alpha_for_dtype(dt)
     return out
 
 
@@ -382,7 +413,7 @@ def _rgb_to_bgra(data: np.ndarray) -> np.ndarray:
 def _bgra_to_rgbx(data: np.ndarray) -> np.ndarray:
     """Converte BGRA para RGBX descartando a opacidade (BGRA -> RGBX)."""
     out = cv2.cvtColor(data, cv2.COLOR_BGRA2RGBA)
-    out[..., 3] = 255
+    out[..., 3] = opaque_alpha_for_dtype(data.dtype)
     return out
 
 
@@ -435,9 +466,10 @@ def _gray_alpha_to_bgr(data: np.ndarray) -> np.ndarray:
 def _bgr_to_gray_alpha(data: np.ndarray) -> np.ndarray:
     """Converte BGR para GRAY_ALPHA com alfa opaco (BGR -> GRAY_ALPHA)."""
     h, w = data.shape[:2]
-    out = np.empty((h, w, 2), dtype=data.dtype)
+    dt = data.dtype
+    out = np.empty((h, w, 2), dtype=dt)
     out[..., 0] = cv2.cvtColor(data[..., :3], cv2.COLOR_BGR2GRAY)
-    out[..., 1] = 255
+    out[..., 1] = opaque_alpha_for_dtype(dt)
     return out
 
 
@@ -598,13 +630,7 @@ _PASSTHROUGH_BGR_FORMATS: dict[int, ImageFormat] = {
 }
 
 
-def _opaque_alpha_for_dtype(dtype: np.dtype) -> int | float:
-    """Retorna o valor de alfa totalmente opaco compatível com o dtype."""
-    if np.issubdtype(dtype, np.floating):
-        return 1.0
-    elif dtype == np.uint16:
-        return 65535
-    return 255
+_opaque_alpha_for_dtype = opaque_alpha_for_dtype
 
 
 def _convert_2ch_bgr(data: np.ndarray, target_format: ImageFormat) -> np.ndarray:

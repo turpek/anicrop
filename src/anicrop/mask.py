@@ -5,6 +5,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from anicrop.color import cast_to_dtype, convert_image_format, dtype_max_value
 from anicrop.command import SliceCommand
 from anicrop.edit_layer import EditLayer
 from anicrop.effect import Effect
@@ -85,25 +86,39 @@ class Mask(EditLayer, Effect):
         return (0, 0, 0, 0)
 
     def _extract_luma(self, mask_img: Image) -> np.ndarray:
-        """Extrai matriz 2D de luminância normalizada [0.0, 1.0] a partir de qualquer formato de imagem."""
+        """Extrai matriz 2D de luminância normalizada [0.0, 1.0] a partir de qualquer formato e dtype."""
         data = mask_img[...]
+        max_val = dtype_max_value(data.dtype)
         if mask_img.format in (ImageFormat.GRAY, ImageFormat.GRAY_ALPHA):
             luma = data[..., 0].astype(np.float32)
-        elif mask_img.format in (ImageFormat.RGB, ImageFormat.RGBA):
-            rgb = data[..., :3]
+        elif mask_img.format in (ImageFormat.RGB, ImageFormat.RGBA, ImageFormat.RGBX):
+            luma = cv2.cvtColor(data[..., :3], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        elif mask_img.format in (ImageFormat.BGR, ImageFormat.BGRA):
+            luma = cv2.cvtColor(data[..., :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        elif mask_img.format == ImageFormat.PRGBA:
+            rgb = convert_image_format(data, ImageFormat.PRGBA, ImageFormat.RGB)
             luma = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
         else:
             luma = data[..., 0].astype(np.float32)
 
+        luma_norm = np.clip(luma / max_val, 0.0, 1.0)
         if self.invert:
-            return (255.0 - luma) / 255.0
-        return luma / 255.0
+            return 1.0 - luma_norm
+        return luma_norm
 
     def apply_modulation(self, target_image: Image, mask_image: Image) -> Image:
         """Modula o canal Alfa da imagem de destino utilizando a imagem de máscara fornecida."""
+        if not target_image.has_alpha:
+            return target_image
+
         luma_factor = self._extract_luma(mask_image)
+        if target_image.format == ImageFormat.PRGBA:
+            data = target_image[...].astype(np.float32) * luma_factor[..., np.newaxis]
+            target_image[...] = cast_to_dtype(data, target_image.dtype)
+            return target_image
+
         alpha = target_image[..., -1].astype(np.float32)
-        target_image[..., -1] = (alpha * luma_factor).astype(np.uint8)
+        target_image[..., -1] = cast_to_dtype(alpha * luma_factor, target_image.dtype)
         return target_image
 
     def modulate_blend(self, original: Image, filtered: Image) -> Image:
@@ -121,7 +136,7 @@ class Mask(EditLayer, Effect):
 
         luma = mask_data[..., np.newaxis]
         blended = orig_data * (1.0 - luma) + filt_data * luma
-        return Image(np.clip(blended, 0, 255).astype(np.uint8), original.format)
+        return Image(cast_to_dtype(blended, original.dtype), original.format)
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         """Aplica a modulação de máscara sobre a imagem recebendo a matriz de transformação."""
@@ -138,7 +153,9 @@ class Mask(EditLayer, Effect):
             return None
 
         union_region = self.region | other.region
-        combined_img = Image.new(union_region.size, self.image.format)
+        combined_img = Image.new(
+            union_region.size, self.image.format, dtype=self.image.dtype
+        )
 
         if union_region.overlaps(self.region):
             self_target = union_region.overlap_with(self.region)

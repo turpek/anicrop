@@ -3,12 +3,14 @@ import copy
 import numpy as np
 import pytest
 
+from anicrop.canvas import Canvas
 from anicrop.command import FieldSnapshotCommand
 from anicrop.effect import Effect
 from anicrop.enums import ImageFormat
 from anicrop.image import Image
 from anicrop.layer import EditLayer, Layer
 from anicrop.mask import Mask
+from anicrop.render import CanvasRender
 from anicrop.spatial import Region
 from anicrop.transform import mat_translation
 
@@ -236,3 +238,127 @@ def test_mask_field_snapshot_preserves_offset_mask_matrix():
     assert not cmd.has_changes()
     assert layer.mask is not None
     np.testing.assert_array_equal(layer.mask.local_matrix, expected_local)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, half_val, expected_alpha, atol",
+    [
+        pytest.param(np.uint8, 255, 128, 128, 1, id="uint8"),
+        pytest.param(np.uint16, 65535, 32768, 32768, 1, id="uint16"),
+        pytest.param(np.float32, 1.0, 0.5, 0.5, 1e-4, id="float32"),
+    ],
+)
+def test_mask_apply_modulation_multi_dtype(dtype, max_val, half_val, expected_alpha, atol):
+    """Valida modulacao de alfa por Mask preservando escala e dtype em uint8, uint16 e float32."""
+    target = Image(np.full((8, 8, 4), max_val, dtype=dtype), ImageFormat.RGBA)
+    mask_img = Image(np.full((8, 8, 1), half_val, dtype=dtype), ImageFormat.GRAY)
+    mask = Mask(mask_img, Region.from_size(8, 8), np.identity(3, dtype=np.float32))
+
+    result = mask.apply_modulation(target, mask_img)
+
+    assert result.dtype == dtype
+    np.testing.assert_allclose(result[..., -1], expected_alpha, atol=atol)
+
+
+def test_mask_apply_modulation_does_not_corrupt_rgb_without_alpha():
+    """Valida que apply_modulation nao corrompe o canal azul de uma imagem RGB sem alfa."""
+    rgb_data = np.full((6, 6, 3), [10, 20, 200], dtype=np.uint8)
+    target = Image(rgb_data, ImageFormat.RGB)
+    mask_img = make_mask_image(6, 6, value=0, fmt=ImageFormat.GRAY)
+    mask = Mask(mask_img, Region.from_size(6, 6), np.identity(3, dtype=np.float32))
+
+    result = mask.apply_modulation(target, mask_img)
+
+    assert result is target
+    np.testing.assert_array_equal(result[...], np.full((6, 6, 3), [10, 20, 200], dtype=np.uint8))
+
+
+def test_mask_apply_modulation_prgba_modulates_all_channels():
+    """Valida que apply_modulation em PRGBA escala RGB e alfa preservando pre-multiplicacao."""
+    target = Image(np.full((6, 6, 4), [200, 100, 50, 255], dtype=np.uint8), ImageFormat.PRGBA)
+    mask_img = make_mask_image(6, 6, value=128, fmt=ImageFormat.GRAY)
+    mask = Mask(mask_img, Region.from_size(6, 6), np.identity(3, dtype=np.float32))
+
+    result = mask.apply_modulation(target, mask_img)
+
+    np.testing.assert_allclose(result[0, 0], [100, 50, 25, 128], atol=1)
+
+
+@pytest.mark.parametrize(
+    "fmt, pixel, expected_alpha",
+    [
+        pytest.param(ImageFormat.BGR, [0, 0, 255], 76, id="bgr_vermelho_puro"),
+        pytest.param(ImageFormat.BGRA, [0, 0, 255, 255], 76, id="bgra_vermelho_puro"),
+        pytest.param(ImageFormat.RGBX, [255, 0, 0, 255], 76, id="rgbx_vermelho_puro"),
+        pytest.param(ImageFormat.PRGBA, [128, 0, 0, 128], 76, id="prgba_vermelho_meio_alfa"),
+    ],
+)
+def test_mask_extract_luma_handles_bgr_rgbx_and_prgba_formats(fmt, pixel, expected_alpha):
+    """Valida extracao correta de luminancia para mascaras em BGR, BGRA, RGBX e PRGBA."""
+    target = make_target_image(6, 6, alpha=255, fmt=ImageFormat.RGBA)
+    mask_data = np.full((6, 6, fmt.channels), pixel, dtype=np.uint8)
+    mask_img = Image(mask_data, fmt)
+    mask = Mask(mask_img, Region.from_size(6, 6), np.identity(3, dtype=np.float32))
+
+    result = mask.apply_modulation(target, mask_img)
+
+    np.testing.assert_allclose(result[..., -1], expected_alpha, atol=2)
+
+
+@pytest.mark.parametrize(
+    "dtype, orig_val, filt_val, mask_val, expected, atol",
+    [
+        pytest.param(np.uint8, 0, 200, 128, 100, 1, id="uint8"),
+        pytest.param(np.uint16, 0, 40000, 32768, 20000, 2, id="uint16"),
+        pytest.param(np.float32, 0.0, 0.8, 0.5, 0.4, 1e-4, id="float32"),
+    ],
+)
+def test_mask_modulate_blend_multi_dtype(dtype, orig_val, filt_val, mask_val, expected, atol):
+    """Valida modulate_blend preservando dtype e interpolacao em uint8, uint16 e float32."""
+    orig = Image(np.full((6, 6, 4), orig_val, dtype=dtype), ImageFormat.RGBA)
+    filt = Image(np.full((6, 6, 4), filt_val, dtype=dtype), ImageFormat.RGBA)
+    mask_img = Image(np.full((6, 6, 1), mask_val, dtype=dtype), ImageFormat.GRAY)
+    mask = Mask(mask_img, Region.from_size(6, 6), np.identity(3, dtype=np.float32))
+
+    blended = mask.modulate_blend(orig, filt)
+
+    assert blended.dtype == dtype
+    np.testing.assert_allclose(blended[...], expected, atol=atol)
+
+
+@pytest.mark.parametrize(
+    "dtype, val",
+    [
+        pytest.param(np.uint16, 50000, id="uint16"),
+        pytest.param(np.float32, 0.75, id="float32"),
+    ],
+)
+def test_mask_merge_preserves_dtype(dtype, val):
+    """Valida que Mask.merge preserva o dtype original ao combinar duas mascaras."""
+    m1 = Mask(
+        Image(np.full((4, 4, 1), val, dtype=dtype), ImageFormat.GRAY),
+        Region.from_rect(0, 0, 4, 4),
+        np.identity(3, dtype=np.float32),
+    )
+    m2 = Mask(
+        Image(np.full((4, 4, 1), val, dtype=dtype), ImageFormat.GRAY),
+        Region.from_rect(4, 0, 4, 4),
+        np.identity(3, dtype=np.float32),
+    )
+
+    merged = m1.merge(m2, np.identity(3, dtype=np.float32))
+
+    assert merged is not None
+    assert merged.image.dtype == dtype
+    np.testing.assert_allclose(merged.image[...], val)
+
+
+def test_render_rgb_layer_with_mask_promotes_alpha_without_corrupting_blue():
+    """Valida que renderizar camada RGB com Mask promove alfa e preserva cor sem corromper o canal azul."""
+    canvas = Canvas.from_size(10, 10, bg_color=(0, 255, 0, 255))
+    layer = Layer(Image(np.full((10, 10, 3), [10, 20, 200], dtype=np.uint8), ImageFormat.RGB))
+    layer.set_mask(make_mask_image(10, 10, value=0, fmt=ImageFormat.GRAY), Region.from_size(10, 10))
+
+    rendered = CanvasRender().render_scene([layer], canvas)
+
+    np.testing.assert_array_equal(rendered[5, 5], [0, 255, 0, 255])
