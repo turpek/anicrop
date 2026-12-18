@@ -47,7 +47,9 @@ def resolve_history_spec(cls: type) -> dict[str, Track]:
     merged: dict[str, Track] = {}
     for base in reversed(cls.__mro__):
         if "history_spec" in base.__dict__:
-            merged.update(base.history_spec())
+            spec_fn = getattr(base, "history_spec", None)
+            if callable(spec_fn):
+                merged.update(spec_fn())
     _HISTORY_SPEC_CACHE[cls] = merged
     return merged
 
