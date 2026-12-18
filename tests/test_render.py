@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
 import anicrop
 import anicrop.render
+from anicrop.cache import LayerCache
 from anicrop.canvas import Canvas
 from anicrop.container import GroupLayer, LayerStack
 from anicrop.enums import BlendMode, ImageFormat, InterpMode, WarpMode
+from anicrop.filter import BlurFilter
 from anicrop.frame import CanvasFrame, ViewportFrame
 from anicrop.image import Image
 from anicrop.layer import EditLayer, Layer
@@ -16,6 +20,7 @@ from anicrop.render import (
     SceneTraverser,
     ViewportRender,
     calculate_patch_warp_matrix,
+    clear_render_scratch,
     generate_opacity_mask,
     render_edit,
     render_image,
@@ -269,8 +274,8 @@ def test_render_scene_culling_por_oclusao(
     def mock_render(layer, *args, **kwargs):
         rendered.append(layer)
         idx = layers.index(layer)
-        layer._opacity_mask = np.full((32, 32), layer_configs[idx][1], dtype=np.uint8)
-        return make_img(w=800, h=600)
+        alpha_val = layer_configs[idx][1]
+        return make_img(w=800, h=600, color=(255, 0, 0, alpha_val))
 
     mocker.patch.object(vr, "render_area", side_effect=mock_render)
     vr.render_scene(layers, viewport)
@@ -384,8 +389,6 @@ def test_scene_traverser_recursivo_com_culling(mocker):
 
     layer1 = make_layer(100, 100)
     layer2 = make_layer(100, 100)
-    layer1._opacity_mask = np.full((32, 32), 255, dtype=np.uint8)
-    layer2._opacity_mask = np.full((32, 32), 255, dtype=np.uint8)
 
     sub_grupo.append(layer1)
     group_raiz.append(sub_grupo)
@@ -1356,3 +1359,89 @@ def test_render_layer_repassa_parametro_cache(mocker):
     _ = renderer.render_layer(layer, cache=mock_cache)
 
     mock_cache.wrap.assert_called_once_with(layer)
+
+
+def test_culling_por_oclusao_em_canvas_com_origem_deslocada(mocker):
+    """Valida que culling por oclusao usa targ_region e funciona quando surface.top_left != (0, 0)."""
+    canvas = Canvas.from_rect(500, 500, 100, 100)
+    bottom = make_layer(w=100, h=100, color=(255, 0, 0, 255))
+    bottom.region = Region.from_rect(500, 500, 100, 100)
+    top = make_layer(w=100, h=100, color=(0, 255, 0, 255))
+    top.region = Region.from_rect(500, 500, 100, 100)
+
+    renderer = CanvasRender()
+    spy_render_area = mocker.spy(renderer, "render_area")
+
+    result = renderer.render_scene([bottom, top], canvas)
+
+    assert spy_render_area.call_count == 1
+    assert np.array_equal(result[50, 50], [0, 255, 0, 255])
+
+
+def test_render_area_nao_muta_layer_opacity_mask():
+    """Valida que render_scene nao escreve estado mutavel em layer._opacity_mask."""
+    canvas = Canvas.from_size(60, 60)
+    layer = make_layer(w=60, h=60, color=(100, 150, 200, 255))
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas)
+
+    assert layer._opacity_mask is None
+
+
+def test_concurrent_multi_thread_render_with_separate_caches_matches_reference():
+    """Valida renderizacao concorrente em multiplas threads sobre a mesma cena com caches proprios."""
+    canvas = Canvas.from_size(120, 120)
+    bg = make_layer(w=120, h=120, color=(20, 40, 80, 255))
+    fg = make_layer(w=60, h=60, color=(220, 80, 30, 255))
+    fg.region = Region.from_rect(30, 30, 60, 60)
+    fg.transform.rotate(25)
+    fg.effects.add(BlurFilter(radius=2.0))
+    stack = LayerStack()
+    stack.append(bg)
+    stack.append(fg)
+
+    shared_canvas_renderer = CanvasRender()
+    shared_viewport_renderer = ViewportRender()
+    ref_canvas = shared_canvas_renderer.render_scene(stack, canvas)
+
+    vp_ref = Viewport((120, 120), canvas=canvas)
+    vp_ref.zoom = 1.5
+    ref_viewport = shared_viewport_renderer.render_scene(stack, vp_ref)
+
+    def render_canvas_worker() -> np.ndarray:
+        cache = LayerCache()
+        cache.register(stack)
+        out = shared_canvas_renderer.render_scene(stack, canvas, cache=cache)
+        out2 = shared_canvas_renderer.render_scene(stack, canvas, cache=cache)
+        cache.close()
+        shared_canvas_renderer.close()
+        clear_render_scratch()
+        assert np.array_equal(out[...], out2[...])
+        return out[...].copy()
+
+    def render_viewport_worker() -> np.ndarray:
+        vp = Viewport((120, 120), canvas=canvas)
+        vp.zoom = 1.5
+        cache = LayerCache()
+        cache.register(stack)
+        out = shared_viewport_renderer.render_scene(stack, vp, cache=cache)
+        out2 = shared_viewport_renderer.render_scene(stack, vp, cache=cache)
+        cache.close()
+        shared_viewport_renderer.close()
+        clear_render_scratch()
+        assert np.array_equal(out[...], out2[...])
+        return out[...].copy()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_c1 = pool.submit(render_canvas_worker)
+        f_v1 = pool.submit(render_viewport_worker)
+        f_c2 = pool.submit(render_canvas_worker)
+        f_v2 = pool.submit(render_viewport_worker)
+        results_c = [f_c1.result(), f_c2.result()]
+        results_v = [f_v1.result(), f_v2.result()]
+
+    assert np.array_equal(results_c[0], ref_canvas[...])
+    assert np.array_equal(results_c[1], ref_canvas[...])
+    assert np.array_equal(results_v[0], ref_viewport[...])
+    assert np.array_equal(results_v[1], ref_viewport[...])

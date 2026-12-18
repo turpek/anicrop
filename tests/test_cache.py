@@ -1087,3 +1087,54 @@ def test_layer_cache_does_not_close_external_set_baked_buffer(mocker):
 
     assert spy_close.call_count == 0
     assert cache.is_dirty(layer) is True
+
+
+def test_layer_cache_warm_hit_preserves_effect_padding():
+    """Valida que hit no cache de efeitos preserva o padding do BlurFilter sem perder a camada."""
+    canvas = Canvas.from_size(100, 100)
+    layer = Layer(make_img(40, 40, color=(220, 80, 30, 255)))
+    layer.region = Region.from_rect(30, 30, 40, 40)
+    layer.effects.add(BlurFilter(radius=3.0))
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    ref = renderer.render_scene([layer], canvas)
+    out1 = renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    baked_effects_1 = status.baked_effects
+    assert baked_effects_1 is not None
+
+    out2 = renderer.render_scene([layer], canvas, cache=cache)
+
+    assert status.baked_effects is baked_effects_1
+    assert np.array_equal(out1[...], ref[...])
+    assert np.array_equal(out2[...], ref[...])
+
+
+def test_layer_cache_invalidates_warp_when_effect_padding_changes():
+    """Valida que alterar o raio do BlurFilter invalida o baked_warp quando o padding muda."""
+    canvas = Canvas.from_size(100, 100)
+    layer = Layer(make_img(40, 40, color=(220, 80, 30, 255)))
+    layer.region = Region.from_rect(30, 30, 40, 40)
+    blur = BlurFilter(radius=2.0)
+    layer.effects.add(blur)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
+
+    blur.radius_x = 5.0
+    blur.radius_y = 5.0
+    out_cached = renderer.render_scene([layer], canvas, cache=cache)
+    out_clean = renderer.render_scene([layer], canvas)
+
+    assert status.baked_warp is not orig_warp
+    assert np.array_equal(out_cached[...], out_clean[...])

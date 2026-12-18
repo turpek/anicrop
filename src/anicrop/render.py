@@ -164,6 +164,11 @@ WARP_MODE = {
 _WARP_SRC_SCRATCH = ScratchBuffer()
 
 
+def clear_render_scratch() -> None:
+    """Libera o ScratchBuffer temporário de warp da thread atual."""
+    _WARP_SRC_SCRATCH.close()
+
+
 def calculate_patch_warp_matrix(
     matrix_global: np.ndarray,
     src_top_left: tuple[float, float] | Point,
@@ -530,9 +535,13 @@ class SceneTraverser:
         active_miniview = self.miniview if miniview is None else miniview
         rendered_items: list[tuple[BaseLayer, Image, Region]] = []
 
+        culling_size = (
+            view_region.size if view_region is not None else self.surface.size
+        )
+
         for item in reversed(container):
             frame = self.frame_cls(item, self.surface, view_region, local=local)
-            if not item.is_renderable or frame.dst_region is None:
+            if not item.is_renderable or frame.dst_region is None or frame.targ_region is None:
                 continue
 
             if isinstance(item, GroupLayer):
@@ -552,12 +561,12 @@ class SceneTraverser:
                     group_image = apply_post_processing(
                         group_image, item, frame, self.interp
                     )
-                    rendered_items.append((item, group_image, frame.targ_region))  # type: ignore[arg-type]
+                    rendered_items.append((item, group_image, frame.targ_region))
 
                     group_opacity_mask = generate_opacity_mask(
                         group_image,
-                        frame.dst_region,
-                        self.surface.size,
+                        frame.targ_region,
+                        culling_size,
                         self.target_size,
                         opacity=item.opacity,
                         blend_mode=item.blend_mode,
@@ -569,12 +578,17 @@ class SceneTraverser:
                 image = self.renderer.render_area(item, frame, self.interp)
 
                 if image:
-                    rendered_items.append((item, image, frame.targ_region))  # type: ignore[arg-type]
+                    rendered_items.append((item, image, frame.targ_region))
 
-                    if item._opacity_mask is not None:
-                        np.maximum(
-                            active_miniview, item._opacity_mask, out=active_miniview
-                        )
+                    layer_opacity_mask = generate_opacity_mask(
+                        image,
+                        frame.targ_region,
+                        culling_size,
+                        self.target_size,
+                        opacity=item.opacity,
+                        blend_mode=item.blend_mode,
+                    )
+                    np.maximum(active_miniview, layer_opacity_mask, out=active_miniview)
                     if np.all(active_miniview == 255):
                         break
 
@@ -593,6 +607,10 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         self.frame_cls = frame_cls
         self._target_size = target_size
         self._scratch_buffer = ScratchBuffer()
+
+    def close(self) -> None:
+        """Libera o ScratchBuffer temporário da thread atual neste renderizador."""
+        self._scratch_buffer.close()
 
     def _render_single_edit(
         self,
@@ -687,16 +705,6 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             image = self._flatten_edits(visible_edits, layer, frame, interp)
 
         image = apply_post_processing(image, layer, frame, interp)
-
-        layer._opacity_mask = generate_opacity_mask(
-            image,
-            dst_region,
-            frame.surface_size,
-            self._target_size,
-            opacity=layer.opacity,
-            blend_mode=layer.blend_mode,
-        )
-
         return image
 
     def render_scene(

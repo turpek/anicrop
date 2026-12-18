@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 from anicrop.config import config
@@ -108,3 +110,39 @@ def test_scratch_buffer_growth_frees_previous_mmap_buffer():
 
         buf.close()
         assert not path_second.exists()
+
+
+def test_scratch_buffer_isolates_state_per_thread():
+    """Valida que cada thread recebe alocacao e estado independentes na mesma instancia de ScratchBuffer."""
+    buf = ScratchBuffer()
+    buf.configure((32, 32), ImageFormat.RGBA)
+    main_slice = buf[Region.from_size(32, 32)]
+    main_slice.fill(10)
+    main_ptr = buf._image._data.__array_interface__["data"][0]
+
+    def worker(fill_val: int) -> tuple[int, bool, int]:
+        assert buf._image is None
+        assert buf.was_used is False
+        buf.configure((32, 32), ImageFormat.RGBA)
+        arr = buf[Region.from_size(32, 32)]
+        arr.fill(fill_val)
+        ptr = buf._image._data.__array_interface__["data"][0]
+        used = buf.was_used
+        val = int(arr[0, 0, 0])
+        buf.close()
+        return ptr, used, val
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(worker, 100)
+        f2 = pool.submit(worker, 200)
+        ptr1, used1, val1 = f1.result()
+        ptr2, used2, val2 = f2.result()
+
+    assert used1 is True
+    assert used2 is True
+    assert val1 == 100
+    assert val2 == 200
+    assert ptr1 != main_ptr
+    assert ptr2 != main_ptr
+    assert int(main_slice[0, 0, 0]) == 10
+    buf.close()

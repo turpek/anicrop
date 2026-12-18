@@ -1,3 +1,5 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -308,3 +310,57 @@ def test_geometry_controller_sync_preserves_base_region_size():
     assert controller.frame.region == Region.from_rect(168, 352, 400, 400)
     assert controller.base.region == Region.from_rect(68, 302, 736, 1104)
     assert controller.base.region.size == (736, 1104)
+
+
+def test_freeze_geometry_reentrante_mantem_congelamento_no_bloco_externo():
+    """Valida que sair de um freeze_geometry aninhado nao descongela o bloco externo."""
+    layer = Layer(make_image_mock(20, 20))
+    group = GroupLayer()
+    group.append(layer)
+
+    with freeze_geometry(group):
+        _ = layer.base.matrix
+        with freeze_geometry(group):
+            assert layer.base._freeze_depth == 2
+        assert layer.base._freeze_depth == 1
+        assert layer.base._resolve_matrix == layer.base._lazy_matrix
+        assert layer.base._cached_matrix is not None
+
+    assert layer.base._freeze_depth == 0
+    assert layer.base._resolve_matrix == layer.base._direct_matrix
+    assert layer.base._cached_matrix is None
+
+
+def test_freeze_geometry_concorrente_entre_threads():
+    """Valida que freeze_geometry concorrente so descongela quando a ultima thread sai."""
+    layer = Layer(make_image_mock(20, 20))
+    group = GroupLayer()
+    group.append(layer)
+
+    entered_both = threading.Barrier(2)
+    first_exited = threading.Event()
+    still_frozen_after_first_exit: list[bool] = []
+
+    def worker_first() -> None:
+        with freeze_geometry(group):
+            _ = layer.base.matrix
+            entered_both.wait(timeout=5)
+        first_exited.set()
+
+    def worker_second() -> None:
+        with freeze_geometry(group):
+            entered_both.wait(timeout=5)
+            first_exited.wait(timeout=5)
+            still_frozen_after_first_exit.append(
+                layer.base._resolve_matrix == layer.base._lazy_matrix
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(worker_first)
+        f2 = pool.submit(worker_second)
+        f1.result()
+        f2.result()
+
+    assert still_frozen_after_first_exit == [True]
+    assert layer.base._freeze_depth == 0
+    assert layer.base._resolve_matrix == layer.base._direct_matrix
