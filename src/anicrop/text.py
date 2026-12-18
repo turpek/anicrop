@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import copy
 import html
+import math
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -9,12 +11,16 @@ from typing import Any
 import cv2
 import numpy as np
 
+from anicrop.blend import blend_normal
 from anicrop.command import FieldSnapshotCommand
 from anicrop.enums import ImageFormat, TextAlign
 from anicrop.history import Track
 from anicrop.image import Image
 from anicrop.interfaces.text import AbstractTextRenderer
 from anicrop.io.vips import _vips_to_numpy, is_vips_available, pyvips
+from anicrop.spatial import Region
+from anicrop.text_path import TextPath
+from anicrop.transform import calculate_new_corners, mat_rotation, mat_translation
 
 _PANGO_ALIGN_MAP: dict[TextAlign, str] = {
     TextAlign.LEFT: "low",
@@ -73,11 +79,14 @@ class EditText:
         align: TextAlign = TextAlign.LEFT,
         line_spacing: float = 0.0,
         letter_spacing: float = 0.0,
+        path: TextPath | None = None,
     ) -> None:
         if not isinstance(text, str):
             raise TypeError(f"Expected str for text, got {type(text).__name__}")
         if font_size <= 0:
             raise ValueError(f"font_size deve ser positivo, recebido {font_size}")
+        if path is not None and not isinstance(path, TextPath):
+            raise TypeError(f"Expected TextPath or None, got {type(path).__name__}")
 
         self._text: str = text
         self._font: str = font
@@ -91,6 +100,7 @@ class EditText:
         self._align: TextAlign = align
         self._line_spacing: float = float(line_spacing)
         self._letter_spacing: float = float(letter_spacing)
+        self._path: TextPath | None = path
 
     @property
     def text(self) -> str:
@@ -195,6 +205,17 @@ class EditText:
     def letter_spacing(self, value: float) -> None:
         self._letter_spacing = float(value)
 
+    @property
+    def path(self) -> TextPath | None:
+        """Curva paramétrica opcional para posicionar o texto glifo por glifo (Text on a Path)."""
+        return self._path
+
+    @path.setter
+    def path(self, value: TextPath | None) -> None:
+        if value is not None and not isinstance(value, TextPath):
+            raise TypeError(f"Expected TextPath or None, got {type(value).__name__}")
+        self._path = value
+
     def insert(self, index: int, value: str) -> None:
         """Insere caracteres na posição informada (suporta índices negativos como listas)."""
         if not isinstance(value, str):
@@ -245,6 +266,7 @@ class EditText:
             "align": self._align,
             "line_spacing": self._line_spacing,
             "letter_spacing": self._letter_spacing,
+            "path": self._path.cache_state() if self._path is not None else None,
         }
 
     def __len__(self) -> int:
@@ -273,6 +295,7 @@ class EditText:
             align=self._align,
             line_spacing=self._line_spacing,
             letter_spacing=self._letter_spacing,
+            path=copy.copy(self._path) if self._path is not None else None,
         )
 
     def __eq__(self, other: object) -> bool:
@@ -281,7 +304,7 @@ class EditText:
         return self.cache_state() == other.cache_state()
 
 
-def _build_pango_markup(edit_text: EditText) -> str:
+def _build_pango_markup(edit_text: EditText, text_override: str | None = None) -> str:
     """Gera Pango Markup seguro com escape HTML e atributos de estilo do EditText."""
     r, g, b, _ = edit_text.color
     attrs = [f'foreground="#{r:02x}{g:02x}{b:02x}"']
@@ -293,11 +316,12 @@ def _build_pango_markup(edit_text: EditText) -> str:
         attrs.append('underline="single"')
     if edit_text.strikethrough:
         attrs.append('strikethrough="true"')
-    if edit_text.letter_spacing != 0.0:
+    if text_override is None and edit_text.letter_spacing != 0.0:
         pango_ls = int(round(edit_text.letter_spacing * 1024.0))
         attrs.append(f'letter_spacing="{pango_ls}"')
 
-    escaped = html.escape(edit_text.text)
+    raw = edit_text.text if text_override is None else text_override
+    escaped = html.escape(raw)
     return f"<span {' '.join(attrs)}>{escaped}</span>"
 
 
@@ -306,11 +330,140 @@ def _empty_text_size(edit_text: EditText) -> tuple[float, float]:
     return (1.0, max(1.0, float(edit_text.font_size)))
 
 
+def _pad_glyph_straight_alpha(src: np.ndarray, pad: int = 2) -> np.ndarray:
+    """Adiciona borda transparente replicando RGB para evitar halo escuro no warp cúbico."""
+    sh, sw = src.shape[:2]
+    buf = np.zeros((sh + 2 * pad, sw + 2 * pad, 4), dtype=np.uint8)
+    buf[pad:pad + sh, pad:pad + sw] = src
+    buf[:pad, pad:pad + sw, :3] = src[0:1, :, :3]
+    buf[pad + sh:, pad:pad + sw, :3] = src[-1:, :, :3]
+    buf[:, :pad, :3] = buf[:, pad:pad + 1, :3]
+    buf[:, pad + sw:, :3] = buf[:, pad + sw - 1:pad + sw, :3]
+    return buf
+
+
+def _layout_glyphs_on_path(
+    glyph_specs: list[tuple[np.ndarray | None, float, float, float]],
+    edit_text: EditText,
+    path: TextPath,
+    scale: float,
+) -> tuple[list[tuple[np.ndarray, np.ndarray, tuple[float, float, float, float]]], int, int, int, int]:
+    """Calcula transformações individuais e bounding box global para glifos sobre um TextPath."""
+    extra_ls = edit_text.letter_spacing * scale
+    total_adv = sum(adv for _, _, _, adv in glyph_specs)
+    if len(glyph_specs) > 1:
+        total_adv += extra_ls * (len(glyph_specs) - 1)
+
+    if edit_text.align == TextAlign.CENTER:
+        cursor = -total_adv * 0.5
+    elif edit_text.align == TextAlign.RIGHT:
+        cursor = -total_adv
+    else:
+        cursor = 0.0
+
+    placed: list[tuple[np.ndarray, np.ndarray, tuple[float, float, float, float]]] = []
+    g_min_x = float("inf")
+    g_min_y = float("inf")
+    g_max_x = float("-inf")
+    g_max_y = float("-inf")
+
+    for glyph_arr, anchor_x, anchor_y, adv in glyph_specs:
+        center_s = cursor + adv * 0.5
+        cursor += adv + extra_ls
+        if glyph_arr is None:
+            continue
+
+        px, py, angle_deg = path.sample(center_s / scale)
+        world_m = (
+            mat_translation(px * scale, py * scale)
+            @ mat_rotation(angle_deg)
+            @ mat_translation(-anchor_x, -anchor_y)
+        )
+        gh, gw = glyph_arr.shape[:2]
+        x0, y0, x1, y1 = calculate_new_corners(world_m, (float(gw), float(gh)))
+        placed.append((glyph_arr, world_m, (x0, y0, x1, y1)))
+        g_min_x = min(g_min_x, x0)
+        g_min_y = min(g_min_y, y0)
+        g_max_x = max(g_max_x, x1)
+        g_max_y = max(g_max_y, y1)
+
+    if not placed:
+        w, h = _empty_text_size(edit_text)
+        return [], 0, 0, max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+
+    min_xi = math.floor(g_min_x) - 1
+    min_yi = math.floor(g_min_y) - 1
+    max_xi = math.ceil(g_max_x) + 1
+    max_yi = math.ceil(g_max_y) + 1
+    out_w = max(1, max_xi - min_xi)
+    out_h = max(1, max_yi - min_yi)
+    return placed, min_xi, min_yi, out_w, out_h
+
+
+def _render_glyphs_on_path(
+    glyph_specs: list[tuple[np.ndarray | None, float, float, float]],
+    edit_text: EditText,
+    path: TextPath,
+    scale: float,
+    dtype: np.dtype,
+) -> Image:
+    """Compoe glifos rotacionados individualmente ao longo de um TextPath com antialiasing limpo."""
+    placed, min_xi, min_yi, out_w, out_h = _layout_glyphs_on_path(
+        glyph_specs, edit_text, path, scale
+    )
+    canvas = Image.new((out_w, out_h), ImageFormat.RGBA, dtype=np.uint8)
+    pad = 2
+    t_pad = mat_translation(-float(pad), -float(pad))
+
+    for glyph_arr, world_m, (bx0, by0, bx1, by1) in placed:
+        dx0 = max(0, math.floor(bx0) - 1 - min_xi)
+        dy0 = max(0, math.floor(by0) - 1 - min_yi)
+        dx1 = min(out_w, math.ceil(bx1) + 1 - min_xi)
+        dy1 = min(out_h, math.ceil(by1) + 1 - min_yi)
+        pw = dx1 - dx0
+        ph = dy1 - dy0
+        if pw <= 0 or ph <= 0:
+            continue
+
+        padded = _pad_glyph_straight_alpha(glyph_arr, pad=pad)
+        m_patch = (
+            mat_translation(-float(min_xi + dx0), -float(min_yi + dy0))
+            @ world_m
+            @ t_pad
+        )
+        warped = cv2.warpAffine(
+            padded,
+            m_patch[:2, :],
+            (pw, ph),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0, 0),
+        )
+        blend_normal(
+            canvas.view(Region.from_rect(dx0, dy0, pw, ph)),
+            Image(warped, ImageFormat.RGBA),
+        )
+
+    alpha_color = edit_text.color[3]
+    if alpha_color < 255:
+        arr = canvas[...].copy()
+        factor = float(alpha_color) / 255.0
+        arr[..., 3] = np.clip(
+            np.round(arr[..., 3].astype(np.float32) * factor), 0, 255
+        ).astype(np.uint8)
+        canvas = Image(arr, ImageFormat.RGBA)
+
+    if dtype != np.uint8:
+        canvas = canvas.to_dtype(dtype)
+    return canvas
+
+
 def _state_cache_key(
     edit_text: EditText,
     max_width: float | None,
 ) -> tuple[Any, ...]:
     width_key = None if max_width is None else round(float(max_width), 2)
+    path_key = edit_text.path.cache_key() if edit_text.path is not None else None
     return (
         edit_text.text,
         edit_text.font,
@@ -324,6 +477,7 @@ def _state_cache_key(
         edit_text.line_spacing,
         edit_text.letter_spacing,
         width_key,
+        path_key,
     )
 
 
@@ -346,8 +500,9 @@ class PyvipsTextRenderer(AbstractTextRenderer):
         edit_text: EditText,
         max_width: float | None,
         scale: float,
+        text_override: str | None = None,
     ) -> Any:
-        markup = _build_pango_markup(edit_text)
+        markup = _build_pango_markup(edit_text, text_override=text_override)
         dpi = max(1, int(round(72.0 * scale)))
         kwargs: dict[str, Any] = {
             "font": f"{edit_text.font} {edit_text.font_size:g}",
@@ -355,14 +510,46 @@ class PyvipsTextRenderer(AbstractTextRenderer):
             "align": _PANGO_ALIGN_MAP[edit_text.align],
             "rgba": True,
         }
-        if max_width is not None and max_width > 0:
+        if text_override is None and max_width is not None and max_width > 0:
             kwargs["width"] = max(1, int(round(max_width * scale)))
-        if edit_text.line_spacing != 0.0:
+        if text_override is None and edit_text.line_spacing != 0.0:
             kwargs["spacing"] = int(round(edit_text.line_spacing * scale))
         if edit_text.font_file is not None:
             kwargs["fontfile"] = str(edit_text.font_file)
 
         return pyvips.Image.text(markup, **kwargs)
+
+    def _collect_path_glyphs(
+        self,
+        edit_text: EditText,
+        scale: float,
+    ) -> list[tuple[np.ndarray | None, float, float, float]]:
+        ref = self._build_vips_text(edit_text, max_width=None, scale=scale, text_override="H")
+        baseline_y = float(ref.yoffset + ref.height)
+        space_adv = max(2.0, float(ref.width) * 0.48)
+        glyph_gap = max(1.0, float(edit_text.font_size) * 0.06 * scale)
+
+        flat_text = edit_text.text.replace("\n", " ")
+        glyph_cache: dict[str, tuple[np.ndarray, float, float, float]] = {}
+        specs: list[tuple[np.ndarray | None, float, float, float]] = []
+
+        for ch in flat_text:
+            if ch.isspace():
+                specs.append((None, 0.0, 0.0, space_adv))
+                continue
+            cached = glyph_cache.get(ch)
+            if cached is None:
+                vips_g = self._build_vips_text(
+                    edit_text, max_width=None, scale=scale, text_override=ch
+                )
+                arr = _vips_to_numpy(vips_g)
+                anchor_x = float(vips_g.width) * 0.5
+                anchor_y = baseline_y - float(vips_g.yoffset)
+                adv = float(vips_g.width) + max(0.0, float(vips_g.xoffset)) + glyph_gap
+                cached = (arr, anchor_x, anchor_y, adv)
+                glyph_cache[ch] = cached
+            specs.append(cached)
+        return specs
 
     def measure(
         self,
@@ -379,8 +566,15 @@ class PyvipsTextRenderer(AbstractTextRenderer):
                 self._measure_cache.move_to_end(key)
                 return cached
 
-        vips_img = self._build_vips_text(edit_text, max_width=max_width, scale=1.0)
-        size = (float(max(1, vips_img.width)), float(max(1, vips_img.height)))
+        if edit_text.path is not None:
+            glyph_specs = self._collect_path_glyphs(edit_text, scale=1.0)
+            _, _, _, out_w, out_h = _layout_glyphs_on_path(
+                glyph_specs, edit_text, edit_text.path, scale=1.0
+            )
+            size = (float(out_w), float(out_h))
+        else:
+            vips_img = self._build_vips_text(edit_text, max_width=max_width, scale=1.0)
+            size = (float(max(1, vips_img.width)), float(max(1, vips_img.height)))
 
         with self._lock:
             self._measure_cache[key] = size
@@ -405,6 +599,12 @@ class PyvipsTextRenderer(AbstractTextRenderer):
                 (max(1, int(round(w * safe_scale))), max(1, int(round(h * safe_scale)))),
                 ImageFormat.RGBA,
                 dtype=resolved_dtype,
+            )
+
+        if edit_text.path is not None:
+            glyph_specs = self._collect_path_glyphs(edit_text, scale=safe_scale)
+            return _render_glyphs_on_path(
+                glyph_specs, edit_text, edit_text.path, safe_scale, resolved_dtype
             )
 
         vips_img = self._build_vips_text(
@@ -506,6 +706,55 @@ class OpenCVTextRenderer(AbstractTextRenderer):
         out_h = max(1, total_h)
         return measured, out_w, out_h, extra_spacing
 
+    def _collect_path_glyphs(
+        self,
+        edit_text: EditText,
+        scale: float,
+    ) -> list[tuple[np.ndarray | None, float, float, float]]:
+        face, font_scale, thickness = self._font_params(edit_text, scale)
+        (space_w, _), _ = cv2.getTextSize(" ", face, font_scale, thickness)
+        space_adv = max(2.0, float(space_w))
+        r, g, b, _ = edit_text.color
+        flat_text = edit_text.text.replace("\n", " ")
+
+        glyph_cache: dict[str, tuple[np.ndarray, float, float, float]] = {}
+        specs: list[tuple[np.ndarray | None, float, float, float]] = []
+
+        for ch in flat_text:
+            if ch.isspace():
+                specs.append((None, 0.0, 0.0, space_adv))
+                continue
+            cached = glyph_cache.get(ch)
+            if cached is None:
+                (gw, gh), base = cv2.getTextSize(ch, face, font_scale, thickness)
+                pad_x = max(1, thickness)
+                buf_w = max(1, gw + 2 * pad_x)
+                buf_h = max(1, gh + base + 2)
+                alpha_mask = np.zeros((buf_h, buf_w), dtype=np.uint8)
+                baseline_y = gh + 1
+                cv2.putText(
+                    alpha_mask,
+                    ch,
+                    (pad_x, baseline_y),
+                    face,
+                    font_scale,
+                    255,
+                    thickness,
+                    cv2.LINE_AA,
+                )
+                rgba = np.zeros((buf_h, buf_w, 4), dtype=np.uint8)
+                rgba[..., 0] = r
+                rgba[..., 1] = g
+                rgba[..., 2] = b
+                rgba[..., 3] = alpha_mask
+                anchor_x = float(buf_w) * 0.5
+                anchor_y = float(baseline_y)
+                adv = float(max(1, gw)) + max(1.0, float(thickness) * 0.5)
+                cached = (rgba, anchor_x, anchor_y, adv)
+                glyph_cache[ch] = cached
+            specs.append(cached)
+        return specs
+
     def measure(
         self,
         edit_text: EditText,
@@ -513,6 +762,12 @@ class OpenCVTextRenderer(AbstractTextRenderer):
     ) -> tuple[float, float]:
         if not edit_text.text.strip():
             return _empty_text_size(edit_text)
+        if edit_text.path is not None:
+            glyph_specs = self._collect_path_glyphs(edit_text, scale=1.0)
+            _, _, _, out_w, out_h = _layout_glyphs_on_path(
+                glyph_specs, edit_text, edit_text.path, scale=1.0
+            )
+            return (float(out_w), float(out_h))
         _, out_w, out_h, _ = self._layout_lines(edit_text, max_width, scale=1.0)
         return (float(out_w), float(out_h))
 
@@ -533,6 +788,12 @@ class OpenCVTextRenderer(AbstractTextRenderer):
                 (max(1, int(round(w * safe_scale))), max(1, int(round(h * safe_scale)))),
                 ImageFormat.RGBA,
                 dtype=resolved_dtype,
+            )
+
+        if edit_text.path is not None:
+            glyph_specs = self._collect_path_glyphs(edit_text, scale=safe_scale)
+            return _render_glyphs_on_path(
+                glyph_specs, edit_text, edit_text.path, safe_scale, resolved_dtype
             )
 
         face, font_scale, thickness = self._font_params(edit_text, safe_scale)

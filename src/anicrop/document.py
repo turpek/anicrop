@@ -26,6 +26,7 @@ from anicrop.render import CanvasRender, ViewportRender
 from anicrop.spatial import Region
 from anicrop.text import EditText
 from anicrop.text_layer import TextLayer
+from anicrop.text_path import TextPath
 from anicrop.viewport import Viewport
 
 if TYPE_CHECKING:
@@ -258,6 +259,7 @@ class Document:
         align: TextAlign = TextAlign.LEFT,
         line_spacing: float = 0.0,
         letter_spacing: float = 0.0,
+        path: TextPath | None = None,
         region: Region | None = None,
         size: tuple[float, float] | None = None,
         opacity: float = 1.0,
@@ -292,6 +294,7 @@ class Document:
                 align=align,
                 line_spacing=line_spacing,
                 letter_spacing=letter_spacing,
+                path=path,
                 region=region,
                 size=size,
                 opacity=opacity,

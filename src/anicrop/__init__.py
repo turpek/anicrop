@@ -20,6 +20,7 @@ from .spatial import Point, Region, Span
 from .stack import NamedStack
 from .text import EditText
 from .text_layer import TextLayer
+from .text_path import ArcPath, BezierPath, TextPath, WavePath
 from .viewer import Viewer
 from .viewport import Viewport
 
@@ -44,6 +45,10 @@ __all__ = [
     "ImageFormat",
     "TextAlign",
     "EditText",
+    "TextPath",
+    "ArcPath",
+    "WavePath",
+    "BezierPath",
     "Point",
     "Region",
     "Span",
