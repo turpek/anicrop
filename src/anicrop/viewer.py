@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import cv2
 import numpy as np
 
@@ -39,7 +41,7 @@ class Viewer:
 
         if img is None:
             # Mostra uma tela vazia se nada renderizou
-            vw, vh = self.viewport.size
+            vw, vh = self.viewport.size.to_int()
             frame_display = np.zeros((vh, vw, 3), dtype=np.uint8)
             cv2.imshow(self.window_name, frame_display)
             return
