@@ -29,18 +29,20 @@ cdef inline uint8_t clamp_u8(uint32_t v) noexcept nogil:
     return 255 if v > 255 else <uint8_t>v
 
 cdef inline uint8_t clamp_f_u8(float v) noexcept nogil:
-    if v <= 0.0:
+    """Arredondamento inline para [0, 255] sem chamada externa a roundf."""
+    if v <= <float>0.0:
         return 0
-    if v >= 255.0:
+    if v >= <float>254.5:
         return 255
-    return <uint8_t>roundf(v)
+    return <uint8_t>(v + <float>0.5)
 
 cdef inline uint16_t clamp_f_u16(float v) noexcept nogil:
-    if v <= 0.0:
+    """Arredondamento inline para [0, 65535] sem chamada externa a roundf."""
+    if v <= <float>0.0:
         return 0
-    if v >= 65535.0:
+    if v >= <float>65534.5:
         return 65535
-    return <uint16_t>roundf(v)
+    return <uint16_t>(v + <float>0.5)
 
 cdef inline uint32_t div255(uint32_t v) noexcept nogil:
     """Divisão inteira exata por 255 usando bitshift (1 ciclo de CPU)."""
@@ -127,11 +129,11 @@ cdef void _blend_normal_u8(
     cdef int b_colors = 1 if (b_ch == 1 or b_ch == 2) else 3
     cdef int e_colors = 1 if (e_ch == 1 or e_ch == 2) else 3
 
-    if opacity <= 0.0:
+    if opacity <= <float>0.0:
         return
-    cdef float op = 1.0 if opacity >= 1.0 else opacity
-    cdef float inv_op = 1.0 - op
-    cdef float inv255 = 1.0 / 255.0
+    cdef float op = <float>1.0 if opacity >= <float>1.0 else opacity
+    cdef float inv_op = <float>1.0 - op
+    cdef float inv255 = <float>(1.0 / 255.0)
     cdef float op_scale = op * inv255
 
     cdef int y, x, b_idx, e_idx
@@ -143,7 +145,7 @@ cdef void _blend_normal_u8(
 
     # Fast-Path 1: RGB -> RGB (Sem Alfa)
     if b_ch == 3 and e_ch == 3:
-        if op >= 1.0:
+        if op >= <float>1.0:
             for y in prange(h, schedule='static'):
                 memcpy(&base[y, 0, 0], &edit[y, 0, 0], w * 3)
         else:
@@ -155,7 +157,7 @@ cdef void _blend_normal_u8(
 
     # Fast-Path 2: RGB -> RGBA (Opaco sobre buffer RGBA)
     elif b_ch == 4 and e_ch == 3:
-        if op >= 1.0:
+        if op >= <float>1.0:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -178,7 +180,7 @@ cdef void _blend_normal_u8(
                         b_row[b_idx + 0] = e_row[e_idx + 0]
                         b_row[b_idx + 1] = e_row[e_idx + 1]
                         b_row[b_idx + 2] = e_row[e_idx + 2]
-                        b_row[b_idx + 3] = clamp_f_u8(op * 255.0)
+                        b_row[b_idx + 3] = clamp_f_u8(op * <float>255.0)
                         continue
                     if ab == 255:
                         b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * op + <float>b_row[b_idx + 0] * inv_op)
@@ -188,17 +190,17 @@ cdef void _blend_normal_u8(
                     ab_f = <float>ab * inv255
                     term_b_f = ab_f * inv_op
                     out_a_f = op + term_b_f
-                    inv_out_a = 1.0 / out_a_f
+                    inv_out_a = <float>1.0 / out_a_f
                     w_e_f = op * inv_out_a
                     w_b_f = term_b_f * inv_out_a
                     b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
                     b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * w_e_f + <float>b_row[b_idx + 1] * w_b_f)
                     b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * w_e_f + <float>b_row[b_idx + 2] * w_b_f)
-                    b_row[b_idx + 3] = clamp_f_u8(out_a_f * 255.0)
+                    b_row[b_idx + 3] = clamp_f_u8(out_a_f * <float>255.0)
 
     # Fast-Path 3: RGBA -> RGB (Com Alfa sobre Fundo Opaco)
     elif b_ch == 3 and e_ch == 4:
-        if op >= 1.0:
+        if op >= <float>1.0:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -228,14 +230,14 @@ cdef void _blend_normal_u8(
                     if ae_raw == 0:
                         continue
                     ae_f = <float>ae_raw * op_scale
-                    inv_ae_f = 1.0 - ae_f
+                    inv_ae_f = <float>1.0 - ae_f
                     b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
                     b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * ae_f + <float>b_row[b_idx + 1] * inv_ae_f)
                     b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * ae_f + <float>b_row[b_idx + 2] * inv_ae_f)
 
     # Fast-Path 4: RGBA -> RGBA
     elif b_ch == 4 and e_ch == 4:
-        if op >= 1.0:
+        if op >= <float>1.0:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -262,11 +264,11 @@ cdef void _blend_normal_u8(
                     w_e = ae * 255
                     w_b = ab * (255 - ae)
                     denom = w_e + w_b
-                    inv_denom = 1.0 / <float>denom
+                    inv_denom = <float>1.0 / <float>denom
 
-                    b_row[b_idx + 0] = <uint8_t>(<float>(e_row[e_idx + 0] * w_e + b_row[b_idx + 0] * w_b) * inv_denom + 0.5)
-                    b_row[b_idx + 1] = <uint8_t>(<float>(e_row[e_idx + 1] * w_e + b_row[b_idx + 1] * w_b) * inv_denom + 0.5)
-                    b_row[b_idx + 2] = <uint8_t>(<float>(e_row[e_idx + 2] * w_e + b_row[b_idx + 2] * w_b) * inv_denom + 0.5)
+                    b_row[b_idx + 0] = clamp_f_u8(<float>(e_row[e_idx + 0] * w_e + b_row[b_idx + 0] * w_b) * inv_denom)
+                    b_row[b_idx + 1] = clamp_f_u8(<float>(e_row[e_idx + 1] * w_e + b_row[b_idx + 1] * w_b) * inv_denom)
+                    b_row[b_idx + 2] = clamp_f_u8(<float>(e_row[e_idx + 2] * w_e + b_row[b_idx + 2] * w_b) * inv_denom)
                     b_row[b_idx + 3] = <uint8_t>div255_round(denom)
         else:
             for y in prange(h, schedule='static'):
@@ -286,27 +288,27 @@ cdef void _blend_normal_u8(
                         b_row[b_idx + 0] = e_row[e_idx + 0]
                         b_row[b_idx + 1] = e_row[e_idx + 1]
                         b_row[b_idx + 2] = e_row[e_idx + 2]
-                        b_row[b_idx + 3] = clamp_f_u8(ae_f * 255.0)
+                        b_row[b_idx + 3] = clamp_f_u8(ae_f * <float>255.0)
                         continue
 
                     if ab == 255:
-                        inv_ae_f = 1.0 - ae_f
+                        inv_ae_f = <float>1.0 - ae_f
                         b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
                         b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * ae_f + <float>b_row[b_idx + 1] * inv_ae_f)
                         b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * ae_f + <float>b_row[b_idx + 2] * inv_ae_f)
                         continue
 
                     ab_f = <float>ab * inv255
-                    term_b_f = ab_f * (1.0 - ae_f)
+                    term_b_f = ab_f * (<float>1.0 - ae_f)
                     out_a_f = ae_f + term_b_f
-                    inv_out_a = 1.0 / out_a_f
+                    inv_out_a = <float>1.0 / out_a_f
                     w_e_f = ae_f * inv_out_a
                     w_b_f = term_b_f * inv_out_a
 
                     b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
                     b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * w_e_f + <float>b_row[b_idx + 1] * w_b_f)
                     b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * w_e_f + <float>b_row[b_idx + 2] * w_b_f)
-                    b_row[b_idx + 3] = clamp_f_u8(out_a_f * 255.0)
+                    b_row[b_idx + 3] = clamp_f_u8(out_a_f * <float>255.0)
 
     else:
         # Caminho geral cobrindo Grayscale e Gray-Alpha
@@ -344,13 +346,13 @@ cdef void _blend_normal_u8(
                             b_row[b_idx + 2] = <uint8_t>eb
                         else:
                             b_row[b_idx + 0] = <uint8_t>er
-                        b_row[b_idx + b_ch - 1] = clamp_f_u8(ae_f * 255.0)
+                        b_row[b_idx + b_ch - 1] = clamp_f_u8(ae_f * <float>255.0)
                         continue
 
                     ab_f = <float>ab * inv255
-                    term_b_f = ab_f * (1.0 - ae_f)
+                    term_b_f = ab_f * (<float>1.0 - ae_f)
                     out_a_f = ae_f + term_b_f
-                    inv_out_a = 1.0 / out_a_f
+                    inv_out_a = <float>1.0 / out_a_f
                     w_e_f = ae_f * inv_out_a
                     w_b_f = term_b_f * inv_out_a
                     if b_colors == 3:
@@ -360,9 +362,9 @@ cdef void _blend_normal_u8(
                     else:
                         b_row[b_idx + 0] = clamp_f_u8(<float>er * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
 
-                    b_row[b_idx + b_ch - 1] = clamp_f_u8(out_a_f * 255.0)
+                    b_row[b_idx + b_ch - 1] = clamp_f_u8(out_a_f * <float>255.0)
                 else:
-                    inv_ae_f = 1.0 - ae_f
+                    inv_ae_f = <float>1.0 - ae_f
                     if b_colors == 3:
                         b_row[b_idx + 0] = clamp_f_u8(<float>er * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
                         b_row[b_idx + 1] = clamp_f_u8(<float>eg * ae_f + <float>b_row[b_idx + 1] * inv_ae_f)
@@ -427,25 +429,25 @@ cdef void _blend_normal_u16(
                     br = <float>(b_row[b_idx + 0])
                     bg = <float>(b_row[b_idx + 1])
                     bb = <float>(b_row[b_idx + 2])
-                    b_row[b_idx + 0] = <uint16_t>roundf((er * ae + br * ab * inv_ae) / out_a_safe)
-                    b_row[b_idx + 1] = <uint16_t>roundf((eg * ae + bg * ab * inv_ae) / out_a_safe)
-                    b_row[b_idx + 2] = <uint16_t>roundf((eb * ae + bb * ab * inv_ae) / out_a_safe)
+                    b_row[b_idx + 0] = clamp_f_u16((er * ae + br * ab * inv_ae) / out_a_safe)
+                    b_row[b_idx + 1] = clamp_f_u16((eg * ae + bg * ab * inv_ae) / out_a_safe)
+                    b_row[b_idx + 2] = clamp_f_u16((eb * ae + bb * ab * inv_ae) / out_a_safe)
                 else:
                     br = <float>(b_row[b_idx + 0])
-                    b_row[b_idx + 0] = <uint16_t>roundf((er * ae + br * ab * inv_ae) / out_a_safe)
+                    b_row[b_idx + 0] = clamp_f_u16((er * ae + br * ab * inv_ae) / out_a_safe)
 
-                b_row[b_idx + b_ch - 1] = <uint16_t>roundf(out_a * 65535.0)
+                b_row[b_idx + b_ch - 1] = clamp_f_u16(out_a * <float>65535.0)
             else:
                 if b_colors == 3:
                     br = <float>(b_row[b_idx + 0])
                     bg = <float>(b_row[b_idx + 1])
                     bb = <float>(b_row[b_idx + 2])
-                    b_row[b_idx + 0] = <uint16_t>roundf(er * ae + br * inv_ae)
-                    b_row[b_idx + 1] = <uint16_t>roundf(eg * ae + bg * inv_ae)
-                    b_row[b_idx + 2] = <uint16_t>roundf(eb * ae + bb * inv_ae)
+                    b_row[b_idx + 0] = clamp_f_u16(er * ae + br * inv_ae)
+                    b_row[b_idx + 1] = clamp_f_u16(eg * ae + bg * inv_ae)
+                    b_row[b_idx + 2] = clamp_f_u16(eb * ae + bb * inv_ae)
                 else:
                     br = <float>(b_row[b_idx + 0])
-                    b_row[b_idx + 0] = <uint16_t>roundf(er * ae + br * inv_ae)
+                    b_row[b_idx + 0] = clamp_f_u16(er * ae + br * inv_ae)
 
 
 cdef void _blend_normal_f32(
