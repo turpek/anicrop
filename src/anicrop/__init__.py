@@ -9,7 +9,7 @@ from .container import GroupLayer
 from .document import Document
 from .edit_layer import CropEditLayer, EditLayer, EditStack
 from .effect import BoundEffect, Effect, EffectStack
-from .enums import BlendMode, ImageFormat
+from .enums import BlendMode, ImageFormat, TextAlign
 from .frame import BaseFrame, CanvasFrame, ViewportFrame
 from .image import Image, get_memory_threshold, set_memory_threshold
 from .interfaces.cache import Cacheable
@@ -18,6 +18,8 @@ from .render import CanvasRender, ViewportRender, transform_image
 from .scratch import ScratchBuffer
 from .spatial import Point, Region, Span
 from .stack import NamedStack
+from .text import EditText
+from .text_layer import TextLayer
 from .viewer import Viewer
 from .viewport import Viewport
 
@@ -40,10 +42,13 @@ __all__ = [
     "CanvasRender",
     "BlendMode",
     "ImageFormat",
+    "TextAlign",
+    "EditText",
     "Point",
     "Region",
     "Span",
     "Layer",
+    "TextLayer",
     "LayerCache",
     "Cacheable",
     "Effect",

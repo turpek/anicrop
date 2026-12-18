@@ -14,14 +14,18 @@ from anicrop.container import (
     LayerStack,
 )
 from anicrop.content import Content
-from anicrop.enums import BlendMode, ImageFormat, InterpMode
+from anicrop.enums import BlendMode, ImageFormat, InterpMode, TextAlign
 from anicrop.history import GlobalHistory
 from anicrop.image import Image
 from anicrop.interfaces.io import AbstractImageIO, SaveOptions
+from anicrop.interfaces.text import AbstractTextRenderer
 from anicrop.layer import Layer
 from anicrop.layout import Layout
 from anicrop.reactive import HistoryProxy, get_registry_for_history
 from anicrop.render import CanvasRender, ViewportRender
+from anicrop.spatial import Region
+from anicrop.text import EditText
+from anicrop.text_layer import TextLayer
 from anicrop.viewport import Viewport
 
 if TYPE_CHECKING:
@@ -237,6 +241,66 @@ class Document:
         self._validate_unique_name(name)
         group = GroupLayer(name=name)
         return self.add(group)  # type: ignore[return-value]
+
+    def add_text(
+        self,
+        text: str | EditText,
+        *,
+        name: str = "TextLayer",
+        font: str = "sans",
+        font_file: str | Path | None = None,
+        font_size: float = 24.0,
+        color: tuple[int, int, int] | tuple[int, int, int, int] = (255, 255, 255, 255),
+        bold: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        strikethrough: bool = False,
+        align: TextAlign = TextAlign.LEFT,
+        line_spacing: float = 0.0,
+        letter_spacing: float = 0.0,
+        region: Region | None = None,
+        size: tuple[float, float] | None = None,
+        opacity: float = 1.0,
+        blend_mode: BlendMode = BlendMode.NORMAL,
+        format: ImageFormat = ImageFormat.RGBA,
+        renderer: str | AbstractTextRenderer | None = None,
+    ) -> TextLayer:
+        """Cria e adiciona uma nova camada de texto (TextLayer) na pilha do Documento."""
+        self._validate_unique_name(name)
+        if isinstance(text, EditText):
+            layer = TextLayer(
+                text,
+                region=region,
+                size=size,
+                opacity=opacity,
+                blend_mode=blend_mode,
+                name=name,
+                format=format,
+                renderer=renderer,
+            )
+        else:
+            layer = TextLayer(
+                text,
+                font=font,
+                font_file=font_file,
+                font_size=font_size,
+                color=color,
+                bold=bold,
+                italic=italic,
+                underline=underline,
+                strikethrough=strikethrough,
+                align=align,
+                line_spacing=line_spacing,
+                letter_spacing=letter_spacing,
+                region=region,
+                size=size,
+                opacity=opacity,
+                blend_mode=blend_mode,
+                name=name,
+                format=format,
+                renderer=renderer,
+            )
+        return self.add(layer)  # type: ignore[return-value]
 
     def load_layer(
         self,

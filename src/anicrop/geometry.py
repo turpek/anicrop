@@ -18,7 +18,7 @@ from anicrop.transform import (
 
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer, GroupLayer
-    from anicrop.layer import Layer
+    from anicrop.text_layer import TextLayer
 
 
 class GeometryController:
@@ -165,7 +165,7 @@ class GeometryStrategy(ABC):
 
 
 class LayerGeometry(GeometryStrategy):
-    def __init__(self, base: Layer, region: Region):
+    def __init__(self, base: BaseLayer, region: Region):
         super().__init__()
         self._base = base
         self._region = region
@@ -203,6 +203,27 @@ class GroupGeometry(GeometryStrategy):
         if len(base):
             return reduce(or_, [c.global_region for c in base])
         return self._region
+
+
+class TextGeometry(GeometryStrategy):
+    """Estratégia geométrica auto-size para TextLayer que acompanha o tamanho natural do texto."""
+
+    def __init__(self, base: TextLayer, region: Region):
+        super().__init__()
+        self._base = base
+        self._region = region
+
+    def _compute_matrix(self) -> ndarray:
+        base = self._base
+        return base.parent.matrix @ mat_position(self.region) @ base.transform.matrix
+
+    def _compute_region(self) -> Region:
+        w, h = self._base._measure_natural()
+        return Region.from_rect(self._region.x.start, self._region.y.start, w, h)
+
+    def _compute_global_region(self) -> Region:
+        rect = calculate_new_rect(self.matrix, self.region.size)
+        return Region.from_rect(*rect)
 
 
 class FitGeometry(GeometryStrategy):

@@ -7,11 +7,21 @@ from operator import or_
 from typing import TYPE_CHECKING, Any, Sequence
 
 from anicrop.edit_layer import CropEditLayer
-from anicrop.geometry import FitGeometry, FitGroupGeometry, LayerGeometry
+from anicrop.geometry import (
+    FitGeometry,
+    FitGroupGeometry,
+    LayerGeometry,
+    TextGeometry,
+)
 from anicrop.image import calculate_content_rect
 from anicrop.interfaces.canvas import AbstractCanvas
 from anicrop.interfaces.container import AbstractContainer
-from anicrop.interfaces.layer import AbstractBaseLayer, AbstractLayer
+from anicrop.interfaces.layer import (
+    AbstractBaseLayer,
+    AbstractLayer,
+    AbstractLeafLayer,
+    AbstractTextLayer,
+)
 from anicrop.interfaces.layout import LayoutStrategy
 from anicrop.spatial import Point, Region
 from anicrop.transform import (
@@ -25,6 +35,7 @@ if TYPE_CHECKING:
     from anicrop.canvas import Canvas
     from anicrop.container import Container, GroupLayer
     from anicrop.layer import Layer
+    from anicrop.text_layer import TextLayer
     from anicrop.viewport import Viewport
 
 LayoutRef = tuple[int, int, int, int] | Region | AbstractCanvas | AbstractBaseLayer
@@ -81,6 +92,12 @@ def global_content_region(
                 return
             rect = calculate_region_rect(item.matrix, local_roi)
             yield Region.from_rect(*rect)
+        elif isinstance(item, AbstractTextLayer):
+            local_roi = item.local_content_region()
+            if local_roi is None:
+                return
+            rect = calculate_region_rect(item.control.frame_matrix, local_roi)
+            yield Region.from_rect(*rect)
         else:
             for child in item:  # type: ignore[union-attr]
                 yield from _extract(child)
@@ -119,7 +136,7 @@ def anchor_point(
     )
 
 
-def _resolve_target_fit_region(target: AbstractLayer, global_ref: Region) -> Region:
+def _resolve_target_fit_region(target: AbstractLeafLayer, global_ref: Region) -> Region:
     """
     Calcula a região de enquadramento da camada no Canvas,
     compensando a translação intrínseca induzida pela transformação da camada.
@@ -234,6 +251,101 @@ class LayerLayoutStrategy(LayoutStrategy):
         target_region = _resolve_target_content_region(
             self.target, global_roi, local_roi.size
         )
+        self.target.frame = LayerGeometry(self.target, target_region)
+        return True
+
+
+class TextLayoutStrategy(LayoutStrategy):
+    """Estratégia de layout para a moldura/caixa de texto da TextLayer."""
+
+    def __init__(self, target: TextLayer) -> None:
+        self.target = target
+
+    def fit(
+        self,
+        ref: LayoutRef,
+    ) -> bool:
+        ref_region = resolve_region(ref)
+        if self.target.global_region == ref_region and not self.target.is_auto_size:
+            return False
+        target_fit_region = _resolve_target_fit_region(self.target, ref_region)
+        fit_strategy = FitGeometry(self.target, target_fit_region)
+        self.target.frame = fit_strategy
+        return True
+
+    def align(
+        self,
+        ref: LayoutRef,
+        anchor_x: float = 0.5,
+        anchor_y: float = 0.5,
+    ) -> bool:
+        ref_region = resolve_region(ref)
+        new_global_region = self.target.global_region.align(
+            ref_region, anchor_x, anchor_y
+        )
+        if self.target.global_region == new_global_region:
+            return False
+
+        dx, dy = transform_vector(
+            mat_inverse(self.target.parent.matrix),
+            self.target.global_region,
+            new_global_region,
+        )
+        self.target.region += (dx, dy)
+        return True
+
+    def pin(
+        self,
+        point: tuple[float, float] | Point,
+        anchor_x: float = 0.5,
+        anchor_y: float = 0.5,
+    ) -> bool:
+        cur_region = self.target.global_region
+        new_global_x = point[0] - cur_region.width * anchor_x
+        new_global_y = point[1] - cur_region.height * anchor_y
+        new_global_region = Region.from_rect(
+            new_global_x, new_global_y, cur_region.width, cur_region.height
+        )
+        if self.target.global_region == new_global_region:
+            return False
+
+        dx, dy = transform_vector(
+            mat_inverse(self.target.parent.matrix),
+            self.target.global_region,
+            new_global_region,
+        )
+        self.target.region += (dx, dy)
+        return True
+
+    def resize_bounds(
+        self,
+        new_width: float,
+        new_height: float,
+        anchor_x: float = 0.5,
+        anchor_y: float = 0.5,
+    ) -> bool:
+        ref_region = Region.from_size(new_width, new_height)
+        aligned_ref = ref_region.align(self.target.global_region, anchor_x, anchor_y)
+        return self.fit(aligned_ref)
+
+    def fit_content(self, *args: Any, auto_size: bool = False, **kwargs: Any) -> bool:
+        if auto_size:
+            if self.target.is_auto_size:
+                return False
+            self.target.frame = TextGeometry(self.target, self.target.region)
+            return True
+
+        local_roi = self.target.local_content_region()
+        if local_roi is None:
+            return False
+
+        cur_region = self.target.region
+        target_region = Region.from_rect(
+            cur_region.x.start, cur_region.y.start, local_roi.width, local_roi.height
+        )
+        if cur_region == target_region:
+            return False
+
         self.target.frame = LayerGeometry(self.target, target_region)
         return True
 

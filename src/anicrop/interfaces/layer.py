@@ -21,6 +21,7 @@ class AbstractBaseLayer(ABC):
 
     parent: AbstractContainer | NullContainer
     _parent_inverse: np.ndarray
+    control: Any
     opacity: float
     visible: bool
     blend_mode: Any
@@ -103,8 +104,8 @@ class AbstractBaseLayer(ABC):
         pass
 
 
-class AbstractLayer(AbstractBaseLayer):
-    """Classe base abstrata para camadas folha com pixels e edições locais."""
+class AbstractLeafLayer(AbstractBaseLayer):
+    """Classe base abstrata para camadas folha renderizáveis via pilha de edições."""
 
     @property
     @abstractmethod
@@ -125,11 +126,6 @@ class AbstractLayer(AbstractBaseLayer):
         pass
 
     @abstractmethod
-    def add_edit(self, *args: Any, **kwargs: Any) -> Any:
-        """Adiciona um patch/edição à camada."""
-        pass
-
-    @abstractmethod
     def background(
         self,
         size: tuple[int, int] | tuple[float, float] | Point,
@@ -137,4 +133,39 @@ class AbstractLayer(AbstractBaseLayer):
         dtype: Any = np.uint8,
     ) -> Any:
         """Retorna o buffer base para a composição dos edits da camada."""
+        pass
+
+
+class AbstractLayer(AbstractLeafLayer):
+    """Classe base abstrata para camadas raster com pixels e múltiplas edições locais."""
+
+    @abstractmethod
+    def add_edit(self, *args: Any, **kwargs: Any) -> Any:
+        """Adiciona um patch/edição à camada."""
+        pass
+
+
+class AbstractTextLayer(AbstractLeafLayer):
+    """Classe base abstrata para camadas de texto vetorial/paramétrico."""
+
+    @property
+    @abstractmethod
+    def edit_text(self) -> Any:
+        """Objeto editável de conteúdo e estilo tipográfico."""
+        pass
+
+    @property
+    @abstractmethod
+    def is_auto_size(self) -> bool:
+        """Indica se a moldura acompanha automaticamente as dimensões naturais do texto."""
+        pass
+
+    @abstractmethod
+    def local_content_region(self) -> Region | None:
+        """Retorna a região local ocupada pelo texto medido."""
+        pass
+
+    @abstractmethod
+    def rasterize(self, scale: float = 1.0, dtype: Any = None) -> Any:
+        """Converte a camada de texto em uma Layer raster independente."""
         pass

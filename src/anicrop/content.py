@@ -9,7 +9,7 @@ from anicrop.image import Image
 from anicrop.interfaces.canvas import AbstractCanvas
 from anicrop.interfaces.container import AbstractBaseLayer, AbstractGroupLayer
 from anicrop.interfaces.content import ContentStrategy
-from anicrop.interfaces.layer import AbstractLayer
+from anicrop.interfaces.layer import AbstractLayer, AbstractTextLayer
 from anicrop.layout import resolve_region
 from anicrop.spatial import Region
 from anicrop.transform import mat_inverse, transform_vector
@@ -117,6 +117,28 @@ class LayerContentStrategy(BaseContentStrategy):
         return True
 
 
+class TextContentStrategy(BaseContentStrategy):
+    """Estratégia de manipulação e ajuste de conteúdo em uma camada de texto (TextLayer)."""
+
+    def __init__(self, target: AbstractTextLayer) -> None:
+        super().__init__(target)
+        self.target: AbstractTextLayer = target
+
+    def crop(
+        self,
+        ref: tuple[int, int, int, int] | Region | AbstractCanvas | AbstractBaseLayer,
+    ) -> bool:
+        crop_region = resolve_region(ref)
+
+        if not self.target.layout.fit(crop_region):
+            return False
+
+        mask_region = self.target.global_region
+        mask_image = Image.new(mask_region.size, ImageFormat.GRAY, color=255)
+        self.target.set_mask(mask_image, mask_region)
+        return True
+
+
 class GroupContentStrategy(BaseContentStrategy):
     """Estratégia de manipulação e ajuste de conteúdo em um grupo de camadas (GroupLayer)."""
 
@@ -125,8 +147,11 @@ class GroupContentStrategy(BaseContentStrategy):
         self.target: AbstractGroupLayer = target
 
     def _has_content(self) -> bool:
-        """Verifica se existe ao menos uma camada folha (Layer) dentro da hierarquia do grupo."""
-        return any(isinstance(node, AbstractLayer) for node in walk_nodes(self.target))
+        """Verifica se existe ao menos uma camada folha (Layer ou TextLayer) dentro do grupo."""
+        return any(
+            isinstance(node, (AbstractLayer, AbstractTextLayer))
+            for node in walk_nodes(self.target)
+        )
 
     def resize(
         self,

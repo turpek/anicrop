@@ -1,0 +1,697 @@
+from __future__ import annotations
+
+import html
+import threading
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from anicrop.command import FieldSnapshotCommand
+from anicrop.enums import ImageFormat, TextAlign
+from anicrop.history import Track
+from anicrop.image import Image
+from anicrop.interfaces.text import AbstractTextRenderer
+from anicrop.io.vips import _vips_to_numpy, is_vips_available, pyvips
+
+_PANGO_ALIGN_MAP: dict[TextAlign, str] = {
+    TextAlign.LEFT: "low",
+    TextAlign.CENTER: "centre",
+    TextAlign.RIGHT: "high",
+}
+
+
+def _normalize_color(
+    color: tuple[int, int, int] | tuple[int, int, int, int],
+) -> tuple[int, int, int, int]:
+    """Normaliza tupla RGB ou RGBA para RGBA 8-bit com valores clampados em [0, 255]."""
+    if len(color) == 3:
+        r, g, b = color
+        a = 255
+    elif len(color) == 4:
+        r, g, b, a = color
+    else:
+        raise ValueError(
+            f"Cor de texto deve ter 3 (RGB) ou 4 (RGBA) componentes, recebido {len(color)}."
+        )
+    return (
+        max(0, min(255, int(r))),
+        max(0, min(255, int(g))),
+        max(0, min(255, int(b))),
+        max(0, min(255, int(a))),
+    )
+
+
+class EditText:
+    """Modelo editável de texto e tipografia injetável em uma TextLayer."""
+
+    @classmethod
+    def history_spec(cls) -> dict[str, Track]:
+        text_snap = FieldSnapshotCommand.for_fields("_text")
+        return {
+            "insert": Track(text_snap),
+            "delete": Track(text_snap),
+            "append": Track(text_snap),
+            "replace": Track(text_snap),
+            "clear": Track(text_snap),
+        }
+
+    def __init__(
+        self,
+        text: str = "",
+        *,
+        font: str = "sans",
+        font_file: str | Path | None = None,
+        font_size: float = 24.0,
+        color: tuple[int, int, int] | tuple[int, int, int, int] = (255, 255, 255, 255),
+        bold: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        strikethrough: bool = False,
+        align: TextAlign = TextAlign.LEFT,
+        line_spacing: float = 0.0,
+        letter_spacing: float = 0.0,
+    ) -> None:
+        if not isinstance(text, str):
+            raise TypeError(f"Expected str for text, got {type(text).__name__}")
+        if font_size <= 0:
+            raise ValueError(f"font_size deve ser positivo, recebido {font_size}")
+
+        self._text: str = text
+        self._font: str = font
+        self._font_file: Path | None = Path(font_file) if font_file is not None else None
+        self._font_size: float = float(font_size)
+        self._color: tuple[int, int, int, int] = _normalize_color(color)
+        self._bold: bool = bool(bold)
+        self._italic: bool = bool(italic)
+        self._underline: bool = bool(underline)
+        self._strikethrough: bool = bool(strikethrough)
+        self._align: TextAlign = align
+        self._line_spacing: float = float(line_spacing)
+        self._letter_spacing: float = float(letter_spacing)
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError(f"Expected str for text, got {type(value).__name__}")
+        self._text = value
+
+    @property
+    def font(self) -> str:
+        return self._font
+
+    @font.setter
+    def font(self, value: str) -> None:
+        self._font = str(value)
+
+    @property
+    def font_file(self) -> Path | None:
+        return self._font_file
+
+    @font_file.setter
+    def font_file(self, value: str | Path | None) -> None:
+        self._font_file = Path(value) if value is not None else None
+
+    @property
+    def font_size(self) -> float:
+        return self._font_size
+
+    @font_size.setter
+    def font_size(self, value: float) -> None:
+        val = float(value)
+        if val <= 0:
+            raise ValueError(f"font_size deve ser positivo, recebido {value}")
+        self._font_size = val
+
+    @property
+    def color(self) -> tuple[int, int, int, int]:
+        return self._color
+
+    @color.setter
+    def color(self, value: tuple[int, int, int] | tuple[int, int, int, int]) -> None:
+        self._color = _normalize_color(value)
+
+    @property
+    def bold(self) -> bool:
+        return self._bold
+
+    @bold.setter
+    def bold(self, value: bool) -> None:
+        self._bold = bool(value)
+
+    @property
+    def italic(self) -> bool:
+        return self._italic
+
+    @italic.setter
+    def italic(self, value: bool) -> None:
+        self._italic = bool(value)
+
+    @property
+    def underline(self) -> bool:
+        return self._underline
+
+    @underline.setter
+    def underline(self, value: bool) -> None:
+        self._underline = bool(value)
+
+    @property
+    def strikethrough(self) -> bool:
+        return self._strikethrough
+
+    @strikethrough.setter
+    def strikethrough(self, value: bool) -> None:
+        self._strikethrough = bool(value)
+
+    @property
+    def align(self) -> TextAlign:
+        return self._align
+
+    @align.setter
+    def align(self, value: TextAlign) -> None:
+        if not isinstance(value, TextAlign):
+            raise TypeError(f"Expected TextAlign, got {type(value).__name__}")
+        self._align = value
+
+    @property
+    def line_spacing(self) -> float:
+        return self._line_spacing
+
+    @line_spacing.setter
+    def line_spacing(self, value: float) -> None:
+        self._line_spacing = float(value)
+
+    @property
+    def letter_spacing(self) -> float:
+        return self._letter_spacing
+
+    @letter_spacing.setter
+    def letter_spacing(self, value: float) -> None:
+        self._letter_spacing = float(value)
+
+    def insert(self, index: int, value: str) -> None:
+        """Insere caracteres na posição informada (suporta índices negativos como listas)."""
+        if not isinstance(value, str):
+            raise TypeError(f"Expected str, got {type(value).__name__}")
+        if index < 0:
+            index = max(0, len(self._text) + index)
+        self._text = self._text[:index] + value + self._text[index:]
+
+    def delete(self, start: int, end: int | None = None) -> None:
+        """Remove o caractere em start ou a fatia [start:end] do texto."""
+        length = len(self._text)
+        if start < 0:
+            start = max(0, length + start)
+        if end is None:
+            end = start + 1
+        elif end < 0:
+            end = max(0, length + end)
+        if end < start:
+            end = start
+        self._text = self._text[:start] + self._text[end:]
+
+    def append(self, value: str) -> None:
+        """Anexa texto ao final do conteúdo atual."""
+        if not isinstance(value, str):
+            raise TypeError(f"Expected str, got {type(value).__name__}")
+        self._text += value
+
+    def replace(self, old: str, new: str, count: int = -1) -> None:
+        """Substitui ocorrências de old por new no conteúdo atual."""
+        self._text = self._text.replace(old, new, count)
+
+    def clear(self) -> None:
+        """Limpa completamente o conteúdo textual."""
+        self._text = ""
+
+    def cache_state(self) -> dict[str, Any]:
+        """Retorna estado observável completo para invalidação de cache (protocolo Cacheable)."""
+        return {
+            "text": self._text,
+            "font": self._font,
+            "font_file": str(self._font_file) if self._font_file is not None else None,
+            "font_size": self._font_size,
+            "color": self._color,
+            "bold": self._bold,
+            "italic": self._italic,
+            "underline": self._underline,
+            "strikethrough": self._strikethrough,
+            "align": self._align,
+            "line_spacing": self._line_spacing,
+            "letter_spacing": self._letter_spacing,
+        }
+
+    def __len__(self) -> int:
+        return len(self._text)
+
+    def __str__(self) -> str:
+        return self._text
+
+    def __repr__(self) -> str:
+        return (
+            f"EditText(text={self._text!r}, font={self._font!r}, "
+            f"font_size={self._font_size}, color={self._color})"
+        )
+
+    def __copy__(self) -> EditText:
+        return EditText(
+            self._text,
+            font=self._font,
+            font_file=self._font_file,
+            font_size=self._font_size,
+            color=self._color,
+            bold=self._bold,
+            italic=self._italic,
+            underline=self._underline,
+            strikethrough=self._strikethrough,
+            align=self._align,
+            line_spacing=self._line_spacing,
+            letter_spacing=self._letter_spacing,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, EditText):
+            return False
+        return self.cache_state() == other.cache_state()
+
+
+def _build_pango_markup(edit_text: EditText) -> str:
+    """Gera Pango Markup seguro com escape HTML e atributos de estilo do EditText."""
+    r, g, b, _ = edit_text.color
+    attrs = [f'foreground="#{r:02x}{g:02x}{b:02x}"']
+    if edit_text.bold:
+        attrs.append('weight="bold"')
+    if edit_text.italic:
+        attrs.append('style="italic"')
+    if edit_text.underline:
+        attrs.append('underline="single"')
+    if edit_text.strikethrough:
+        attrs.append('strikethrough="true"')
+    if edit_text.letter_spacing != 0.0:
+        pango_ls = int(round(edit_text.letter_spacing * 1024.0))
+        attrs.append(f'letter_spacing="{pango_ls}"')
+
+    escaped = html.escape(edit_text.text)
+    return f"<span {' '.join(attrs)}>{escaped}</span>"
+
+
+def _empty_text_size(edit_text: EditText) -> tuple[float, float]:
+    """Dimensão mínima segura para texto vazio ou apenas espaços em branco."""
+    return (1.0, max(1.0, float(edit_text.font_size)))
+
+
+def _state_cache_key(
+    edit_text: EditText,
+    max_width: float | None,
+) -> tuple[Any, ...]:
+    width_key = None if max_width is None else round(float(max_width), 2)
+    return (
+        edit_text.text,
+        edit_text.font,
+        str(edit_text.font_file) if edit_text.font_file is not None else None,
+        edit_text.font_size,
+        edit_text.bold,
+        edit_text.italic,
+        edit_text.underline,
+        edit_text.strikethrough,
+        edit_text.align,
+        edit_text.line_spacing,
+        edit_text.letter_spacing,
+        width_key,
+    )
+
+
+class PyvipsTextRenderer(AbstractTextRenderer):
+    """Motor de texto nativo em C baseado em Pango + Cairo via libvips/pyvips."""
+
+    def __init__(self, measure_cache_size: int = 256) -> None:
+        if pyvips is None:
+            raise ImportError(
+                "pyvips não está instalado. Instale pyvips ou use OpenCVTextRenderer."
+            )
+        self._measure_cache: OrderedDict[tuple[Any, ...], tuple[float, float]] = (
+            OrderedDict()
+        )
+        self._measure_cache_size = measure_cache_size
+        self._lock = threading.Lock()
+
+    def _build_vips_text(
+        self,
+        edit_text: EditText,
+        max_width: float | None,
+        scale: float,
+    ) -> Any:
+        markup = _build_pango_markup(edit_text)
+        dpi = max(1, int(round(72.0 * scale)))
+        kwargs: dict[str, Any] = {
+            "font": f"{edit_text.font} {edit_text.font_size:g}",
+            "dpi": dpi,
+            "align": _PANGO_ALIGN_MAP[edit_text.align],
+            "rgba": True,
+        }
+        if max_width is not None and max_width > 0:
+            kwargs["width"] = max(1, int(round(max_width * scale)))
+        if edit_text.line_spacing != 0.0:
+            kwargs["spacing"] = int(round(edit_text.line_spacing * scale))
+        if edit_text.font_file is not None:
+            kwargs["fontfile"] = str(edit_text.font_file)
+
+        return pyvips.Image.text(markup, **kwargs)
+
+    def measure(
+        self,
+        edit_text: EditText,
+        max_width: float | None = None,
+    ) -> tuple[float, float]:
+        if not edit_text.text.strip():
+            return _empty_text_size(edit_text)
+
+        key = _state_cache_key(edit_text, max_width)
+        with self._lock:
+            cached = self._measure_cache.get(key)
+            if cached is not None:
+                self._measure_cache.move_to_end(key)
+                return cached
+
+        vips_img = self._build_vips_text(edit_text, max_width=max_width, scale=1.0)
+        size = (float(max(1, vips_img.width)), float(max(1, vips_img.height)))
+
+        with self._lock:
+            self._measure_cache[key] = size
+            if len(self._measure_cache) > self._measure_cache_size:
+                self._measure_cache.popitem(last=False)
+        return size
+
+    def render(
+        self,
+        edit_text: EditText,
+        *,
+        max_width: float | None = None,
+        scale: float = 1.0,
+        dtype: Any = np.uint8,
+    ) -> Image:
+        resolved_dtype = np.dtype(dtype)
+        safe_scale = max(0.1, float(scale))
+
+        if not edit_text.text.strip():
+            w, h = _empty_text_size(edit_text)
+            return Image.new(
+                (max(1, int(round(w * safe_scale))), max(1, int(round(h * safe_scale)))),
+                ImageFormat.RGBA,
+                dtype=resolved_dtype,
+            )
+
+        vips_img = self._build_vips_text(
+            edit_text, max_width=max_width, scale=safe_scale
+        )
+        arr = _vips_to_numpy(vips_img)
+
+        alpha_color = edit_text.color[3]
+        if alpha_color < 255:
+            arr = arr.copy()
+            factor = float(alpha_color) / 255.0
+            arr[..., 3] = np.clip(
+                np.round(arr[..., 3].astype(np.float32) * factor), 0, 255
+            ).astype(np.uint8)
+
+        if max_width is not None and max_width > 0:
+            target_w = max(1, int(round(max_width * safe_scale)))
+            cur_h, cur_w = arr.shape[:2]
+            if cur_w < target_w and edit_text.align != TextAlign.LEFT:
+                padded = np.zeros((cur_h, target_w, 4), dtype=np.uint8)
+                if edit_text.align == TextAlign.CENTER:
+                    offset_x = (target_w - cur_w) // 2
+                else:
+                    offset_x = target_w - cur_w
+                padded[:, offset_x:offset_x + cur_w, :] = arr
+                arr = padded
+
+        img = Image(arr, ImageFormat.RGBA)
+        if resolved_dtype != np.uint8:
+            img = img.to_dtype(resolved_dtype)
+        return img
+
+
+class OpenCVTextRenderer(AbstractTextRenderer):
+    """Fallback portátil de renderização de texto baseado em OpenCV (sem libvips)."""
+
+    _FONT_FACE = cv2.FONT_HERSHEY_SIMPLEX
+    _FONT_ITALIC_FACE = cv2.FONT_HERSHEY_SIMPLEX | cv2.FONT_ITALIC
+
+    def _font_params(self, edit_text: EditText, scale: float) -> tuple[int, float, int]:
+        face = self._FONT_ITALIC_FACE if edit_text.italic else self._FONT_FACE
+        font_scale = max(0.1, (edit_text.font_size / 22.0) * scale)
+        thickness = max(
+            1,
+            int(round((2.0 if edit_text.bold else 1.0) * max(1.0, font_scale))),
+        )
+        return face, font_scale, thickness
+
+    def _layout_lines(
+        self,
+        edit_text: EditText,
+        max_width: float | None,
+        scale: float,
+    ) -> tuple[list[tuple[str, int, int, int]], int, int, int]:
+        face, font_scale, thickness = self._font_params(edit_text, scale)
+        limit_px = (
+            max(1, int(round(max_width * scale)))
+            if max_width is not None and max_width > 0
+            else None
+        )
+        raw_lines = edit_text.text.split("\n")
+        wrapped: list[str] = []
+
+        for para in raw_lines:
+            if limit_px is None or not para:
+                wrapped.append(para)
+                continue
+            words = para.split(" ")
+            current = ""
+            for word in words:
+                candidate = word if not current else f"{current} {word}"
+                (cw, _), _ = cv2.getTextSize(candidate, face, font_scale, thickness)
+                if current and cw > limit_px:
+                    wrapped.append(current)
+                    current = word
+                else:
+                    current = candidate
+            wrapped.append(current)
+
+        (_, sample_h), sample_base = cv2.getTextSize("Ag", face, font_scale, thickness)
+        default_line_h = max(1, sample_h + sample_base)
+        extra_spacing = int(round(edit_text.line_spacing * scale))
+
+        measured: list[tuple[str, int, int, int]] = []
+        max_w = 1
+        total_h = 0
+        for idx, line in enumerate(wrapped):
+            if line:
+                (lw, lh), base = cv2.getTextSize(line, face, font_scale, thickness)
+                line_h = max(default_line_h, lh + base)
+            else:
+                lw, base = 0, sample_base
+                line_h = default_line_h
+            measured.append((line, lw, line_h, base))
+            max_w = max(max_w, lw)
+            total_h += line_h + (extra_spacing if idx > 0 else 0)
+
+        out_w = limit_px if limit_px is not None else max_w
+        out_h = max(1, total_h)
+        return measured, out_w, out_h, extra_spacing
+
+    def measure(
+        self,
+        edit_text: EditText,
+        max_width: float | None = None,
+    ) -> tuple[float, float]:
+        if not edit_text.text.strip():
+            return _empty_text_size(edit_text)
+        _, out_w, out_h, _ = self._layout_lines(edit_text, max_width, scale=1.0)
+        return (float(out_w), float(out_h))
+
+    def render(
+        self,
+        edit_text: EditText,
+        *,
+        max_width: float | None = None,
+        scale: float = 1.0,
+        dtype: Any = np.uint8,
+    ) -> Image:
+        resolved_dtype = np.dtype(dtype)
+        safe_scale = max(0.1, float(scale))
+
+        if not edit_text.text.strip():
+            w, h = _empty_text_size(edit_text)
+            return Image.new(
+                (max(1, int(round(w * safe_scale))), max(1, int(round(h * safe_scale)))),
+                ImageFormat.RGBA,
+                dtype=resolved_dtype,
+            )
+
+        face, font_scale, thickness = self._font_params(edit_text, safe_scale)
+        lines, out_w, out_h, extra_spacing = self._layout_lines(
+            edit_text, max_width, scale=safe_scale
+        )
+
+        alpha_mask = np.zeros((out_h, out_w), dtype=np.uint8)
+        cursor_y = 0
+        for idx, (line, lw, line_h, base) in enumerate(lines):
+            if idx > 0:
+                cursor_y += extra_spacing
+            baseline_y = cursor_y + line_h - base
+            if edit_text.align == TextAlign.CENTER:
+                start_x = max(0, (out_w - lw) // 2)
+            elif edit_text.align == TextAlign.RIGHT:
+                start_x = max(0, out_w - lw)
+            else:
+                start_x = 0
+
+            if line:
+                cv2.putText(
+                    alpha_mask,
+                    line,
+                    (start_x, baseline_y),
+                    face,
+                    font_scale,
+                    255,
+                    thickness,
+                    cv2.LINE_AA,
+                )
+                line_thick = max(1, thickness // 2)
+                if edit_text.underline:
+                    uy = min(out_h - 1, baseline_y + max(1, base // 2))
+                    cv2.line(
+                        alpha_mask,
+                        (start_x, uy),
+                        (min(out_w - 1, start_x + lw), uy),
+                        255,
+                        line_thick,
+                        cv2.LINE_AA,
+                    )
+                if edit_text.strikethrough:
+                    sy = max(0, cursor_y + (line_h - base) // 2)
+                    cv2.line(
+                        alpha_mask,
+                        (start_x, sy),
+                        (min(out_w - 1, start_x + lw), sy),
+                        255,
+                        line_thick,
+                        cv2.LINE_AA,
+                    )
+            cursor_y += line_h
+
+        r, g, b, a = edit_text.color
+        rgba = np.zeros((out_h, out_w, 4), dtype=np.uint8)
+        rgba[..., 0] = r
+        rgba[..., 1] = g
+        rgba[..., 2] = b
+        if a < 255:
+            rgba[..., 3] = np.clip(
+                np.round(alpha_mask.astype(np.float32) * (float(a) / 255.0)), 0, 255
+            ).astype(np.uint8)
+        else:
+            rgba[..., 3] = alpha_mask
+
+        img = Image(rgba, ImageFormat.RGBA)
+        if resolved_dtype != np.uint8:
+            img = img.to_dtype(resolved_dtype)
+        return img
+
+
+_TEXT_RENDERERS: dict[str, AbstractTextRenderer] = {}
+_DEFAULT_TEXT_RENDERER_NAME: str | None = None
+
+
+def register_text_renderer(name: str, renderer: AbstractTextRenderer) -> None:
+    """Registra um motor de renderização de texto pelo nome."""
+    global _DEFAULT_TEXT_RENDERER_NAME
+    key = name.lower()
+    _TEXT_RENDERERS[key] = renderer
+    if _DEFAULT_TEXT_RENDERER_NAME is None:
+        _DEFAULT_TEXT_RENDERER_NAME = key
+
+
+def set_default_text_renderer(renderer: str | AbstractTextRenderer) -> None:
+    """Define o motor padrão de renderização de texto."""
+    global _DEFAULT_TEXT_RENDERER_NAME
+    if isinstance(renderer, str):
+        key = renderer.lower()
+        if key == "pyvips":
+            key = "vips"
+        if key not in _TEXT_RENDERERS:
+            raise KeyError(
+                f"Text renderer '{renderer}' não registrado. Disponíveis: {list(_TEXT_RENDERERS.keys())}"
+            )
+        _DEFAULT_TEXT_RENDERER_NAME = key
+    else:
+        name = renderer.__class__.__name__.lower().replace("textrenderer", "")
+        if name == "pyvips":
+            name = "vips"
+        _TEXT_RENDERERS[name] = renderer
+        _DEFAULT_TEXT_RENDERER_NAME = name
+
+
+def get_text_renderer(
+    name_or_instance: str | AbstractTextRenderer | None = None,
+) -> AbstractTextRenderer:
+    """Retorna o motor de texto solicitado ou o padrão ativo."""
+    if name_or_instance is None:
+        if (
+            _DEFAULT_TEXT_RENDERER_NAME is None
+            or _DEFAULT_TEXT_RENDERER_NAME not in _TEXT_RENDERERS
+        ):
+            raise RuntimeError("Nenhum motor de texto registrado no sistema.")
+        return _TEXT_RENDERERS[_DEFAULT_TEXT_RENDERER_NAME]
+
+    if isinstance(name_or_instance, str):
+        key = name_or_instance.lower()
+        if key == "pyvips":
+            key = "vips"
+        if key not in _TEXT_RENDERERS:
+            raise KeyError(
+                f"Text renderer '{name_or_instance}' não encontrado. Disponíveis: {list(_TEXT_RENDERERS.keys())}"
+            )
+        return _TEXT_RENDERERS[key]
+
+    return name_or_instance
+
+
+def get_default_text_renderer() -> AbstractTextRenderer:
+    """Retorna o motor de texto padrão ativo."""
+    return get_text_renderer(None)
+
+
+def _quantize_text_scale(scale: float) -> float:
+    """Quantiza escala para evitar explosão de re-rasterizações em animações contínuas."""
+    clamped = max(0.25, min(16.0, float(scale)))
+    return round(clamped * 8.0) / 8.0
+
+
+def _init_default_text_renderers() -> None:
+    register_text_renderer("opencv", OpenCVTextRenderer())
+    if is_vips_available():
+        register_text_renderer("vips", PyvipsTextRenderer())
+        set_default_text_renderer("vips")
+
+
+_init_default_text_renderers()
+
+__all__ = [
+    "AbstractTextRenderer",
+    "EditText",
+    "OpenCVTextRenderer",
+    "PyvipsTextRenderer",
+    "TextAlign",
+    "get_default_text_renderer",
+    "get_text_renderer",
+    "register_text_renderer",
+    "set_default_text_renderer",
+    "_quantize_text_scale",
+]

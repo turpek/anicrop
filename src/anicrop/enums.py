@@ -36,6 +36,14 @@ class BlurMode(StrEnum):
     MEDIAN = "median"
 
 
+class TextAlign(StrEnum):
+    """Alinhamento horizontal de texto em camadas textuais."""
+
+    LEFT = "left"
+    CENTER = "center"
+    RIGHT = "right"
+
+
 class InterpMode(Enum):
     """Opções de interpolação do OpenCV para o motor de renderização."""
 

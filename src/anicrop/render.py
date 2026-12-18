@@ -24,7 +24,8 @@ from anicrop.frame import (
 )
 from anicrop.image import Image, ImageFormat
 from anicrop.interfaces.buffer import AbstractScratchBuffer
-from anicrop.layer import EditLayer, Layer
+from anicrop.interfaces.layer import AbstractBaseLayer, AbstractLeafLayer
+from anicrop.layer import EditLayer
 from anicrop.scratch import ScratchBuffer
 from anicrop.spatial import Point, Region, rect_to_region
 from anicrop.transform import (
@@ -460,7 +461,7 @@ def render_viewport_edit(
     return render_edit(edit_layer, plan, warp_mode=warp_mode, interp=interp, dst=dst)
 
 
-def has_active_post_processing(layer: BaseLayer) -> bool:
+def has_active_post_processing(layer: AbstractBaseLayer) -> bool:
     """Verifica se a camada possui efeitos ou máscaras ativas que exigem isolamento de buffer."""
     if layer.mask is not None and layer.mask.visible:
         return True
@@ -472,7 +473,7 @@ def has_active_post_processing(layer: BaseLayer) -> bool:
 
 def apply_post_processing(
     target_image: Image,
-    base: BaseLayer,
+    base: AbstractBaseLayer,
     frame: BaseFrame,
     interp: InterpMode = InterpMode.LANCZOS,
 ) -> Image:
@@ -617,7 +618,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
     def _render_single_edit(
         self,
         edit_layer: EditLayer,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         plan: BaseFrame,
         interp: InterpMode,
     ) -> Image | None:
@@ -653,7 +654,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
     def _flatten_edits(
         self,
         visible_edits: list[EditLayer],
-        layer: Layer,
+        layer: AbstractLeafLayer,
         plan: BaseFrame,
         interp: InterpMode,
     ) -> Image:
@@ -678,7 +679,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
 
     def render_area(
         self,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         frame: FrameT,
         interp: InterpMode = InterpMode.LANCZOS,
     ) -> Image | None:
@@ -805,9 +806,9 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
                 items = traverser.traverse(render_node, local=local)
                 return items[0][1] if items else None
 
-        if not isinstance(layer, Layer):
+        if not isinstance(layer, AbstractLeafLayer):
             raise TypeError(
-                f"Expected Layer or GroupLayer, got {type(layer).__name__}."
+                f"Expected Layer, TextLayer or GroupLayer, got {type(layer).__name__}."
             )
 
         with freeze_geometry([layer]):
