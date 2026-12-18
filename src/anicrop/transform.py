@@ -167,7 +167,7 @@ def create_pivot_transform_rel(
 
 
 def mat_translation(x: float, y: float) -> np.ndarray:
-    return np.array([[1, 0, x], [0, 1, y], [0, 0, 1]], dtype=np.float32)
+    return np.array([[1, 0, x], [0, 1, y], [0, 0, 1]], dtype=np.float64)
 
 
 def mat_position(region: Region) -> np.ndarray:
@@ -178,11 +178,11 @@ def mat_rotation(angle: float) -> np.ndarray:
     theta = np.radians(angle)
     c, s = np.cos(theta), np.sin(theta)
 
-    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], dtype=np.float32)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], dtype=np.float64)
 
 
 def mat_scale(sx: float, sy: float) -> np.ndarray:
-    return np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float32)
+    return np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float64)
 
 
 def mat_pivot(transform: TransformState, size: Size2D) -> np.ndarray:
@@ -269,7 +269,7 @@ def transform_vector(
     m_rot_scale = matrix.copy()
     m_rot_scale[:2, 2] = 0.0
 
-    vec = m_rot_scale @ np.array([dx, dy, 1.0], dtype=np.float32)
+    vec = m_rot_scale @ np.array([dx, dy, 1.0], dtype=np.float64)
     return float(vec[0]), float(vec[1])
 
 
@@ -350,9 +350,9 @@ class Composer(ABC):
         }
 
     def __init__(self, size: Size2D):
-        self._distortion = np.identity(3, dtype=np.float32)
+        self._distortion = np.identity(3, dtype=np.float64)
         self._region = Region.from_size(size[0], size[1])
-        self._translation = np.identity(3, dtype=np.float32)
+        self._translation = np.identity(3, dtype=np.float64)
 
     @property
     def matrix(self) -> np.ndarray:
@@ -539,7 +539,7 @@ class Transform(ABC):
         transf: Sequence[TransformBase],
     ) -> np.ndarray:
         if len(transf) == 0:
-            return np.identity(3, dtype=np.float32)
+            return np.identity(3, dtype=np.float64)
         return transf[0].matrix(size)
 
     def _get_translate(self, size: Size2D = (0, 0)) -> np.ndarray:
@@ -587,7 +587,7 @@ class TransformRel(Transform):
     ) -> np.ndarray:
 
         top_left: Point2D = (0.0, 0.0)
-        m_total = np.identity(3, dtype=np.float32)
+        m_total = np.identity(3, dtype=np.float64)
         current_size: Size2D = size
         for op in matrix_list:
             m_total = op.matrix(current_size, top_left) @ m_total
@@ -627,7 +627,7 @@ class TransformAbs(Transform):
         size: Size2D,
         matrix_list: Sequence[TransformBase],
     ) -> np.ndarray:
-        m_total = np.identity(3, dtype=np.float32)
+        m_total = np.identity(3, dtype=np.float64)
         for op in matrix_list:
             m_total = op.matrix(size) @ m_total
         return m_total

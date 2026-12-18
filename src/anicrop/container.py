@@ -46,8 +46,8 @@ class NodeContainerProtocol(Protocol):
 class NullContainer:
     def __init__(self) -> None:
         self.parent: AbstractContainer | NullContainer = self
-        self._parent_inverse: np.ndarray = np.identity(3, dtype=np.float32)
-        self.__matrix = np.identity(3, dtype=np.float32)
+        self._parent_inverse: np.ndarray = np.identity(3, dtype=np.float64)
+        self.__matrix = np.identity(3, dtype=np.float64)
         self._inner_children: list[BaseLayer] = []
 
     @property
@@ -100,7 +100,7 @@ class Container(NullContainer, AbstractContainer):
     def __init__(self):
         super().__init__()
         self.parent = _NULL_CONTAINER
-        self._parent_inverse = np.identity(3, dtype=np.float32)
+        self._parent_inverse = np.identity(3, dtype=np.float64)
 
     @property
     def _children(self) -> list:
@@ -227,7 +227,7 @@ class Container(NullContainer, AbstractContainer):
 
     @property
     def matrix(self) -> np.ndarray:
-        return np.identity(3, dtype=np.float32)
+        return np.identity(3, dtype=np.float64)
 
 
 class BaseLayer(AbstractBaseLayer):

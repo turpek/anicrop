@@ -391,3 +391,17 @@ def test_transform_immutable_tuple_contract():
     assert isinstance(t._translate, tuple)
     assert len(t._intentions) == 1
     assert len(t._translate) == 1
+
+
+def test_transform_matrices_use_float64_precision():
+    """Valida que primitivas matriciais e Composer operam em float64 sem drift acumulado."""
+    assert mat_translation(10.0, 20.0).dtype == np.float64
+    assert mat_rotation(30.0).dtype == np.float64
+    assert mat_scale(2.0, 3.0).dtype == np.float64
+
+    composer = ComposerRel((1000.0, 1000.0))
+    for _ in range(360):
+        composer.rotate(1.0)
+
+    assert composer.matrix.dtype == np.float64
+    np.testing.assert_allclose(composer.matrix, np.eye(3), atol=1e-10)
