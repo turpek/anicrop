@@ -26,6 +26,7 @@ from anicrop.layout import TextLayoutStrategy
 from anicrop.mask import Mask
 from anicrop.spatial import Point, Region, Span
 from anicrop.text import EditText, _quantize_text_scale, get_text_renderer
+from anicrop.text_path import TextPath
 from anicrop.transform import mat_scale, mat_translation
 from anicrop.type import Id
 
@@ -250,6 +251,7 @@ class TextLayer(BaseLayer, AbstractTextLayer):
             align: TextAlign = TextAlign.LEFT,
             line_spacing: float = 0.0,
             letter_spacing: float = 0.0,
+            path: TextPath | None = None,
             region: Region | None = None,
             size: tuple[float, float] | None = None,
             opacity: float = 1.0,
@@ -305,6 +307,7 @@ class TextLayer(BaseLayer, AbstractTextLayer):
             align: Any = TextAlign.LEFT,
             line_spacing: Any = 0.0,
             letter_spacing: Any = 0.0,
+            path: Any = None,
             region: Any = None,
             size: Any = None,
             opacity: Any = 1.0,
@@ -326,6 +329,7 @@ class TextLayer(BaseLayer, AbstractTextLayer):
                 align=align,
                 line_spacing=float(line_spacing),
                 letter_spacing=float(letter_spacing),
+                path=path,
             )
             self._init_text_layer(
                 edit_text,
@@ -381,6 +385,7 @@ class TextLayer(BaseLayer, AbstractTextLayer):
             et.align,
             et.line_spacing,
             et.letter_spacing,
+            et.path.cache_key() if et.path is not None else None,
         )
 
     @property
