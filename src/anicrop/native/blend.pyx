@@ -75,10 +75,6 @@ cdef float SRGB_TO_LIN[256]
 # Tabela estática pré-calculada Linear -> sRGB (4096 valores para lookup O(1) sem powf)
 cdef uint8_t LIN_TO_SRGB[4096]
 
-# Tabela estática de recíproco em ponto fixo Q16 para divisão por out_a:
-# RCP_Q16[a] = (65536 + (a >> 1)) // a para a in 1..255
-cdef uint32_t RCP_Q16[256]
-
 # Tabela estática de recíproco em ponto fixo Q48 para divisão por (out_a * 255):
 # RCP_DENOM_Q48[a] = (1 << 48) // (a * 255) para a in 1..255
 cdef uint64_t RCP_DENOM_Q48[256]
@@ -89,10 +85,8 @@ cdef void _init_lut() noexcept nogil:
     for i in range(256):
         SRGB_TO_LIN[i] = powf(<float>i / 255.0, 2.2)
         if i == 0:
-            RCP_Q16[0] = 0
             RCP_DENOM_Q48[0] = 0
         else:
-            RCP_Q16[i] = (65536 + (i >> 1)) // i
             RCP_DENOM_Q48[i] = (<uint64_t>1 << 48) // (<uint64_t>i * 255)
 
     for i in range(4096):
@@ -133,34 +127,35 @@ cdef void _blend_normal_u8(
     cdef int b_colors = 1 if (b_ch == 1 or b_ch == 2) else 3
     cdef int e_colors = 1 if (e_ch == 1 or e_ch == 2) else 3
 
-    cdef uint32_t op_u8 = <uint32_t>roundf(opacity * 255.0) if opacity < 1.0 else 255
-    if op_u8 > 255:
-        op_u8 = 255
-    if op_u8 == 0:
+    if opacity <= 0.0:
         return
+    cdef float op = 1.0 if opacity >= 1.0 else opacity
+    cdef float inv_op = 1.0 - op
+    cdef float inv255 = 1.0 / 255.0
+    cdef float op_scale = op * inv255
 
     cdef int y, x, b_idx, e_idx
     cdef uint8_t* b_row
     cdef const uint8_t* e_row
-    cdef uint32_t ae_raw, ae, inv_ae, ab, term_b, out_a, rcp_out_a
+    cdef uint32_t ae_raw, ae, inv_ae, ab, w_e, w_b, denom
     cdef uint32_t er, eg, eb
+    cdef float ae_f, inv_ae_f, ab_f, term_b_f, out_a_f, inv_out_a, w_e_f, w_b_f, inv_denom
 
     # Fast-Path 1: RGB -> RGB (Sem Alfa)
     if b_ch == 3 and e_ch == 3:
-        if op_u8 >= 255:
+        if op >= 1.0:
             for y in prange(h, schedule='static'):
                 memcpy(&base[y, 0, 0], &edit[y, 0, 0], w * 3)
         else:
-            inv_ae = 255 - op_u8
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
                 for x in range(w * 3):
-                    b_row[x] = <uint8_t>div255_round(e_row[x] * op_u8 + b_row[x] * inv_ae)
+                    b_row[x] = clamp_f_u8(<float>e_row[x] * op + <float>b_row[x] * inv_op)
 
     # Fast-Path 2: RGB -> RGBA (Opaco sobre buffer RGBA)
     elif b_ch == 4 and e_ch == 3:
-        if op_u8 >= 255:
+        if op >= 1.0:
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -172,7 +167,6 @@ cdef void _blend_normal_u8(
                     b_row[b_idx + 2] = e_row[e_idx + 2]
                     b_row[b_idx + 3] = 255
         else:
-            inv_ae = 255 - op_u8
             for y in prange(h, schedule='static'):
                 b_row = &base[y, 0, 0]
                 e_row = &edit[y, 0, 0]
@@ -180,80 +174,139 @@ cdef void _blend_normal_u8(
                     b_idx = x << 2
                     e_idx = x * 3
                     ab = b_row[b_idx + 3]
-                    term_b = div255_round(ab * inv_ae)
-                    out_a = op_u8 + term_b
-                    if out_a == 0:
-                        b_row[b_idx + 3] = 0
+                    if ab == 0:
+                        b_row[b_idx + 0] = e_row[e_idx + 0]
+                        b_row[b_idx + 1] = e_row[e_idx + 1]
+                        b_row[b_idx + 2] = e_row[e_idx + 2]
+                        b_row[b_idx + 3] = clamp_f_u8(op * 255.0)
                         continue
-                    if out_a > 255:
-                        out_a = 255
-                    rcp_out_a = RCP_Q16[out_a]
-                    b_row[b_idx + 0] = clamp_u8(((e_row[e_idx + 0] * op_u8 + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
-                    b_row[b_idx + 1] = clamp_u8(((e_row[e_idx + 1] * op_u8 + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
-                    b_row[b_idx + 2] = clamp_u8(((e_row[e_idx + 2] * op_u8 + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
-                    b_row[b_idx + 3] = <uint8_t>out_a
+                    if ab == 255:
+                        b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * op + <float>b_row[b_idx + 0] * inv_op)
+                        b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * op + <float>b_row[b_idx + 1] * inv_op)
+                        b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * op + <float>b_row[b_idx + 2] * inv_op)
+                        continue
+                    ab_f = <float>ab * inv255
+                    term_b_f = ab_f * inv_op
+                    out_a_f = op + term_b_f
+                    inv_out_a = 1.0 / out_a_f
+                    w_e_f = op * inv_out_a
+                    w_b_f = term_b_f * inv_out_a
+                    b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
+                    b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * w_e_f + <float>b_row[b_idx + 1] * w_b_f)
+                    b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * w_e_f + <float>b_row[b_idx + 2] * w_b_f)
+                    b_row[b_idx + 3] = clamp_f_u8(out_a_f * 255.0)
 
     # Fast-Path 3: RGBA -> RGB (Com Alfa sobre Fundo Opaco)
     elif b_ch == 3 and e_ch == 4:
-        for y in prange(h, schedule='static'):
-            b_row = &base[y, 0, 0]
-            e_row = &edit[y, 0, 0]
-            for x in range(w):
-                b_idx = x * 3
-                e_idx = x << 2
-                ae_raw = e_row[e_idx + 3]
-                if ae_raw == 0:
-                    continue
-                ae = div255_round(ae_raw * op_u8) if op_u8 < 255 else ae_raw
-                if ae == 0:
-                    continue
-                if ae == 255:
-                    b_row[b_idx + 0] = e_row[e_idx + 0]
-                    b_row[b_idx + 1] = e_row[e_idx + 1]
-                    b_row[b_idx + 2] = e_row[e_idx + 2]
-                else:
-                    inv_ae = 255 - ae
-                    b_row[b_idx + 0] = <uint8_t>div255_round(e_row[e_idx + 0] * ae + b_row[b_idx + 0] * inv_ae)
-                    b_row[b_idx + 1] = <uint8_t>div255_round(e_row[e_idx + 1] * ae + b_row[b_idx + 1] * inv_ae)
-                    b_row[b_idx + 2] = <uint8_t>div255_round(e_row[e_idx + 2] * ae + b_row[b_idx + 2] * inv_ae)
+        if op >= 1.0:
+            for y in prange(h, schedule='static'):
+                b_row = &base[y, 0, 0]
+                e_row = &edit[y, 0, 0]
+                for x in range(w):
+                    b_idx = x * 3
+                    e_idx = x << 2
+                    ae = e_row[e_idx + 3]
+                    if ae == 0:
+                        continue
+                    if ae == 255:
+                        b_row[b_idx + 0] = e_row[e_idx + 0]
+                        b_row[b_idx + 1] = e_row[e_idx + 1]
+                        b_row[b_idx + 2] = e_row[e_idx + 2]
+                    else:
+                        inv_ae = 255 - ae
+                        b_row[b_idx + 0] = <uint8_t>div255_round(e_row[e_idx + 0] * ae + b_row[b_idx + 0] * inv_ae)
+                        b_row[b_idx + 1] = <uint8_t>div255_round(e_row[e_idx + 1] * ae + b_row[b_idx + 1] * inv_ae)
+                        b_row[b_idx + 2] = <uint8_t>div255_round(e_row[e_idx + 2] * ae + b_row[b_idx + 2] * inv_ae)
+        else:
+            for y in prange(h, schedule='static'):
+                b_row = &base[y, 0, 0]
+                e_row = &edit[y, 0, 0]
+                for x in range(w):
+                    b_idx = x * 3
+                    e_idx = x << 2
+                    ae_raw = e_row[e_idx + 3]
+                    if ae_raw == 0:
+                        continue
+                    ae_f = <float>ae_raw * op_scale
+                    inv_ae_f = 1.0 - ae_f
+                    b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
+                    b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * ae_f + <float>b_row[b_idx + 1] * inv_ae_f)
+                    b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * ae_f + <float>b_row[b_idx + 2] * inv_ae_f)
 
     # Fast-Path 4: RGBA -> RGBA
     elif b_ch == 4 and e_ch == 4:
-        for y in prange(h, schedule='static'):
-            b_row = &base[y, 0, 0]
-            e_row = &edit[y, 0, 0]
-            for x in range(w):
-                e_idx = x << 2
-                b_idx = x << 2
+        if op >= 1.0:
+            for y in prange(h, schedule='static'):
+                b_row = &base[y, 0, 0]
+                e_row = &edit[y, 0, 0]
+                for x in range(w):
+                    e_idx = x << 2
+                    b_idx = x << 2
 
-                ae_raw = e_row[e_idx + 3]
-                if ae_raw == 0:
-                    continue
+                    ae = e_row[e_idx + 3]
+                    if ae == 0:
+                        continue
 
-                ae = div255_round(ae_raw * op_u8) if op_u8 < 255 else ae_raw
-                if ae == 0:
-                    continue
+                    ab = b_row[b_idx + 3]
+                    if ae == 255 or ab == 0:
+                        (<uint32_t*>&b_row[b_idx])[0] = (<const uint32_t*>&e_row[e_idx])[0]
+                        continue
 
-                if ae == 255:
-                    (<uint32_t*>&b_row[b_idx])[0] = (<const uint32_t*>&e_row[e_idx])[0]
-                    continue
+                    if ab == 255:
+                        inv_ae = 255 - ae
+                        b_row[b_idx + 0] = <uint8_t>div255_round(e_row[e_idx + 0] * ae + b_row[b_idx + 0] * inv_ae)
+                        b_row[b_idx + 1] = <uint8_t>div255_round(e_row[e_idx + 1] * ae + b_row[b_idx + 1] * inv_ae)
+                        b_row[b_idx + 2] = <uint8_t>div255_round(e_row[e_idx + 2] * ae + b_row[b_idx + 2] * inv_ae)
+                        continue
 
-                ab = b_row[b_idx + 3]
-                inv_ae = 255 - ae
-                term_b = div255_round(ab * inv_ae)
-                out_a = ae + term_b
-                if out_a == 0:
-                    b_row[b_idx + 3] = 0
-                    continue
-                if out_a > 255:
-                    out_a = 255
+                    w_e = ae * 255
+                    w_b = ab * (255 - ae)
+                    denom = w_e + w_b
+                    inv_denom = 1.0 / <float>denom
 
-                rcp_out_a = RCP_Q16[out_a]
+                    b_row[b_idx + 0] = <uint8_t>(<float>(e_row[e_idx + 0] * w_e + b_row[b_idx + 0] * w_b) * inv_denom + 0.5)
+                    b_row[b_idx + 1] = <uint8_t>(<float>(e_row[e_idx + 1] * w_e + b_row[b_idx + 1] * w_b) * inv_denom + 0.5)
+                    b_row[b_idx + 2] = <uint8_t>(<float>(e_row[e_idx + 2] * w_e + b_row[b_idx + 2] * w_b) * inv_denom + 0.5)
+                    b_row[b_idx + 3] = <uint8_t>div255_round(denom)
+        else:
+            for y in prange(h, schedule='static'):
+                b_row = &base[y, 0, 0]
+                e_row = &edit[y, 0, 0]
+                for x in range(w):
+                    e_idx = x << 2
+                    b_idx = x << 2
 
-                b_row[b_idx + 0] = clamp_u8(((e_row[e_idx + 0] * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
-                b_row[b_idx + 1] = clamp_u8(((e_row[e_idx + 1] * ae + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
-                b_row[b_idx + 2] = clamp_u8(((e_row[e_idx + 2] * ae + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
-                b_row[b_idx + 3] = <uint8_t>out_a
+                    ae_raw = e_row[e_idx + 3]
+                    if ae_raw == 0:
+                        continue
+
+                    ae_f = <float>ae_raw * op_scale
+                    ab = b_row[b_idx + 3]
+                    if ab == 0:
+                        b_row[b_idx + 0] = e_row[e_idx + 0]
+                        b_row[b_idx + 1] = e_row[e_idx + 1]
+                        b_row[b_idx + 2] = e_row[e_idx + 2]
+                        b_row[b_idx + 3] = clamp_f_u8(ae_f * 255.0)
+                        continue
+
+                    if ab == 255:
+                        inv_ae_f = 1.0 - ae_f
+                        b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
+                        b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * ae_f + <float>b_row[b_idx + 1] * inv_ae_f)
+                        b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * ae_f + <float>b_row[b_idx + 2] * inv_ae_f)
+                        continue
+
+                    ab_f = <float>ab * inv255
+                    term_b_f = ab_f * (1.0 - ae_f)
+                    out_a_f = ae_f + term_b_f
+                    inv_out_a = 1.0 / out_a_f
+                    w_e_f = ae_f * inv_out_a
+                    w_b_f = term_b_f * inv_out_a
+
+                    b_row[b_idx + 0] = clamp_f_u8(<float>e_row[e_idx + 0] * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
+                    b_row[b_idx + 1] = clamp_f_u8(<float>e_row[e_idx + 1] * w_e_f + <float>b_row[b_idx + 1] * w_b_f)
+                    b_row[b_idx + 2] = clamp_f_u8(<float>e_row[e_idx + 2] * w_e_f + <float>b_row[b_idx + 2] * w_b_f)
+                    b_row[b_idx + 3] = clamp_f_u8(out_a_f * 255.0)
 
     else:
         # Caminho geral cobrindo Grayscale e Gray-Alpha
@@ -266,10 +319,6 @@ cdef void _blend_normal_u8(
 
                 ae_raw = e_row[e_idx + e_ch - 1] if e_has_alpha else 255
                 if ae_raw == 0:
-                    continue
-
-                ae = div255_round(ae_raw * op_u8) if op_u8 < 255 else ae_raw
-                if ae == 0:
                     continue
 
                 if e_colors == 3:
@@ -285,34 +334,41 @@ cdef void _blend_normal_u8(
                     eg = er
                     eb = er
 
+                ae_f = <float>ae_raw * op_scale
                 if b_has_alpha:
                     ab = b_row[b_idx + b_ch - 1]
-                    inv_ae = 255 - ae
-                    term_b = div255_round(ab * inv_ae)
-                    out_a = ae + term_b
-                    if out_a == 0:
-                        b_row[b_idx + b_ch - 1] = 0
+                    if ab == 0:
+                        if b_colors == 3:
+                            b_row[b_idx + 0] = <uint8_t>er
+                            b_row[b_idx + 1] = <uint8_t>eg
+                            b_row[b_idx + 2] = <uint8_t>eb
+                        else:
+                            b_row[b_idx + 0] = <uint8_t>er
+                        b_row[b_idx + b_ch - 1] = clamp_f_u8(ae_f * 255.0)
                         continue
-                    if out_a > 255:
-                        out_a = 255
 
-                    rcp_out_a = RCP_Q16[out_a]
+                    ab_f = <float>ab * inv255
+                    term_b_f = ab_f * (1.0 - ae_f)
+                    out_a_f = ae_f + term_b_f
+                    inv_out_a = 1.0 / out_a_f
+                    w_e_f = ae_f * inv_out_a
+                    w_b_f = term_b_f * inv_out_a
                     if b_colors == 3:
-                        b_row[b_idx + 0] = clamp_u8(((er * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
-                        b_row[b_idx + 1] = clamp_u8(((eg * ae + b_row[b_idx + 1] * term_b) * rcp_out_a + 32768) >> 16)
-                        b_row[b_idx + 2] = clamp_u8(((eb * ae + b_row[b_idx + 2] * term_b) * rcp_out_a + 32768) >> 16)
+                        b_row[b_idx + 0] = clamp_f_u8(<float>er * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
+                        b_row[b_idx + 1] = clamp_f_u8(<float>eg * w_e_f + <float>b_row[b_idx + 1] * w_b_f)
+                        b_row[b_idx + 2] = clamp_f_u8(<float>eb * w_e_f + <float>b_row[b_idx + 2] * w_b_f)
                     else:
-                        b_row[b_idx + 0] = clamp_u8(((er * ae + b_row[b_idx + 0] * term_b) * rcp_out_a + 32768) >> 16)
+                        b_row[b_idx + 0] = clamp_f_u8(<float>er * w_e_f + <float>b_row[b_idx + 0] * w_b_f)
 
-                    b_row[b_idx + b_ch - 1] = <uint8_t>out_a
+                    b_row[b_idx + b_ch - 1] = clamp_f_u8(out_a_f * 255.0)
                 else:
-                    inv_ae = 255 - ae
+                    inv_ae_f = 1.0 - ae_f
                     if b_colors == 3:
-                        b_row[b_idx + 0] = <uint8_t>div255_round(er * ae + b_row[b_idx + 0] * inv_ae)
-                        b_row[b_idx + 1] = <uint8_t>div255_round(eg * ae + b_row[b_idx + 1] * inv_ae)
-                        b_row[b_idx + 2] = <uint8_t>div255_round(eb * ae + b_row[b_idx + 2] * inv_ae)
+                        b_row[b_idx + 0] = clamp_f_u8(<float>er * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
+                        b_row[b_idx + 1] = clamp_f_u8(<float>eg * ae_f + <float>b_row[b_idx + 1] * inv_ae_f)
+                        b_row[b_idx + 2] = clamp_f_u8(<float>eb * ae_f + <float>b_row[b_idx + 2] * inv_ae_f)
                     else:
-                        b_row[b_idx + 0] = <uint8_t>div255_round(er * ae + b_row[b_idx + 0] * inv_ae)
+                        b_row[b_idx + 0] = clamp_f_u8(<float>er * ae_f + <float>b_row[b_idx + 0] * inv_ae_f)
 
 
 cdef void _blend_normal_u16(

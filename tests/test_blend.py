@@ -1101,3 +1101,69 @@ def test_solid_fill_cython_numpy_parity(base_fmt, over_fmt):
     _cy_solid_fill(img_cy[...], overlay[...], 1.0, 200)
 
     np.testing.assert_array_equal(img_cy[...], img_np[...])
+
+
+@pytest.mark.skipif(not _HAS_CY_BLEND, reason="Extensão nativa Cython não compilada")
+@pytest.mark.parametrize(
+    "opacity",
+    [
+        pytest.param(1.0, id="op10"),
+        pytest.param(0.5, id="op05"),
+        pytest.param(0.1, id="op01"),
+    ],
+)
+def test_blend_normal_rgba_exhaustive_alpha_grid_cython_numpy_parity(opacity):
+    """Valida paridade <= 1 entre Cython e NumPy em toda a grade 256x256 de alfas RGBA->RGBA."""
+    vals = np.arange(256, dtype=np.uint8)
+    ae, ab = np.meshgrid(vals, vals)
+
+    base_cy = np.zeros((256, 256, 4), dtype=np.uint8)
+    base_cy[..., 1] = 255
+    base_cy[..., 3] = ab
+    edit = np.zeros((256, 256, 4), dtype=np.uint8)
+    edit[..., 0] = 255
+    edit[..., 3] = ae
+
+    base_np = base_cy.copy()
+    _cy_blend_normal(base_cy, edit, opacity)
+    _blend_normal_numpy(base_np, edit, opacity)
+
+    max_diff = int(np.max(np.abs(base_cy.astype(np.int16) - base_np.astype(np.int16))))
+    assert max_diff <= 1
+
+
+@pytest.mark.skipif(not _HAS_CY_BLEND, reason="Extensão nativa Cython não compilada")
+@pytest.mark.parametrize(
+    ("base_ch", "edit_ch"),
+    [
+        pytest.param(4, 4, id="rgba_rgba"),
+        pytest.param(4, 3, id="rgba_rgb"),
+        pytest.param(3, 4, id="rgb_rgba"),
+        pytest.param(2, 2, id="ga_ga"),
+        pytest.param(4, 2, id="rgba_ga"),
+        pytest.param(2, 4, id="ga_rgba"),
+    ],
+)
+@pytest.mark.parametrize(
+    "opacity",
+    [
+        pytest.param(1.0, id="op10"),
+        pytest.param(0.5, id="op05"),
+        pytest.param(0.1, id="op01"),
+    ],
+)
+def test_blend_normal_low_alpha_cython_numpy_parity(base_ch, edit_ch, opacity):
+    """Valida paridade <= 1 entre Cython e NumPy sob alfas baixos (0..24) em varios formatos."""
+    rng = np.random.default_rng(707)
+    base_raw = rng.integers(0, 256, (16, 16, base_ch), dtype=np.uint8)
+    edit_raw = rng.integers(0, 256, (16, 16, edit_ch), dtype=np.uint8)
+    base_raw[..., -1] = rng.integers(0, 25, (16, 16), dtype=np.uint8)
+    edit_raw[..., -1] = rng.integers(0, 25, (16, 16), dtype=np.uint8)
+
+    base_cy = base_raw.copy()
+    base_np = base_raw.copy()
+    _cy_blend_normal(base_cy, edit_raw, opacity)
+    _blend_normal_numpy(base_np, edit_raw, opacity)
+
+    max_diff = int(np.max(np.abs(base_cy.astype(np.int16) - base_np.astype(np.int16))))
+    assert max_diff <= 1
