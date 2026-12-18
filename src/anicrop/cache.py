@@ -10,12 +10,16 @@ from anicrop.edit_layer import EditStack
 from anicrop.effect import BoundEffect, Effect, EffectStack
 from anicrop.interfaces.cache import AbstractLayerCache, Cacheable
 from anicrop.layer import Layer
-from anicrop.spatial import Region
+from anicrop.spatial import Point, Region, rect_to_region
+from anicrop.transform import calculate_new_rect
 
 if TYPE_CHECKING:
     from anicrop.edit_layer import EditLayer
     from anicrop.enums import ImageFormat
+    from anicrop.frame import SurfaceProtocol
     from anicrop.image import Image
+
+RenderKey = tuple[Any, ...]
 
 
 def is_cacheable_effect(effect: Effect) -> bool:
@@ -42,6 +46,61 @@ def snapshot_edit(edit: EditLayer) -> tuple[ref[EditLayer], dict[str, Any]]:
     return (ref(edit), state)
 
 
+def _resolve_layer_dtype(layer: Layer) -> np.dtype:
+    for edit in layer._edits:
+        if edit.visible:
+            return edit.image.dtype
+    return np.dtype(np.uint8)
+
+
+def _compute_surface_key(
+    layer: Layer, surface: SurfaceProtocol | None
+) -> tuple[tuple[float, float, float, float], Point | None]:
+    """Extrai escala da câmera (Viewport) e tamanho efetivo de recorte na superfície."""
+    if surface is None:
+        return (1.0, 1.0, 1.0, 1.0), layer.global_region.size
+
+    if hasattr(surface, "roi_matrix") and hasattr(surface, "fit_matrix"):
+        vp: Any = surface
+        view_scale = (
+            float(vp.scale.sx),
+            float(vp.scale.sy),
+            float(vp._fit.sx),
+            float(vp._fit.sy),
+        )
+        m_view = vp.roi_matrix @ vp.fit_matrix()
+        bounds = rect_to_region(
+            calculate_new_rect(m_view @ layer.matrix, layer.region.size)
+        )
+        screen_region = Region.from_size(*vp.size)
+        clip_size = (
+            (bounds & screen_region).size if bounds.overlaps(screen_region) else None
+        )
+        return view_scale, clip_size
+
+    surface_region = surface.region
+    layer_region = layer.global_region
+    clip_size = (
+        (layer_region & surface_region).size
+        if layer_region.overlaps(surface_region)
+        else None
+    )
+    return (1.0, 1.0, 1.0, 1.0), clip_size
+
+
+def _compute_render_key(layer: Layer, surface: SurfaceProtocol | None) -> RenderKey:
+    """Calcula a assinatura completa de saída/geometria que governa o baked_warp."""
+    view_scale, clip_size = _compute_surface_key(layer, surface)
+    return (
+        layer.global_region.size,
+        layer.control._offset,
+        layer.format,
+        _resolve_layer_dtype(layer),
+        view_scale,
+        clip_size,
+    )
+
+
 class LayerFrameState:
     """Estado e metadados de cache de uma camada registrada."""
 
@@ -50,20 +109,56 @@ class LayerFrameState:
         self.matrix_2x2_bytes: bytes | None = None
         self.baked_warp: Image | None = None
         self.baked_effects: Image | None = None
+        self.owns_baked_warp: bool = True
         self.background_calls: int = 0
+
+        self.baked_format: ImageFormat | None = None
+        self.baked_dtype: np.dtype | None = None
+        self.baked_frame_size: Point | None = None
+        self.baked_frame_offset: Region | None = None
+        self.baked_render_key: RenderKey | None = None
 
         self.baked_edits_snapshot: tuple[tuple[ref[EditLayer], dict[str, Any]], ...] = ()
         self.baked_effects_snapshot: tuple[tuple[ref[Effect], dict[str, Any]], ...] = ()
+
+    def release_effects(self) -> None:
+        """Libera o buffer de efeitos pré-assados (fechando se for independente do warp)."""
+        if (
+            self.baked_effects is not None
+            and self.baked_effects is not self.baked_warp
+        ):
+            self.baked_effects.close()
+        self.baked_effects = None
+        self.baked_effects_snapshot = ()
+
+    def release_all(self) -> None:
+        """Libera buffers de warp e efeitos pré-assados de forma segura."""
+        self.release_effects()
+        if self.baked_warp is not None and self.owns_baked_warp:
+            self.baked_warp.close()
+        self.baked_warp = None
+        self.owns_baked_warp = True
+        self.baked_edits_snapshot = ()
+        self.baked_render_key = None
 
 
 def wrap_background(
     status: LayerFrameState, original_func: Callable[..., Any]
 ) -> Callable[..., Any]:
-    """Empacota background para retornar o buffer pré-assado quando disponível."""
+    """Empacota background para retornar o buffer pré-assado quando compatível."""
 
     def wrapper(size: Any, format: ImageFormat, dtype: Any = np.uint8) -> Image:
+        req_dtype = np.dtype(dtype)
+        expected_size = (int(round(size[0])), int(round(size[1])))
+        if status.baked_warp is not None and (
+            status.baked_warp.size != expected_size
+            or status.baked_warp.format != format
+            or status.baked_warp.dtype != req_dtype
+        ):
+            status.release_all()
         if status.baked_warp is None:
             status.baked_warp = original_func(size, format, dtype=dtype)
+            status.owns_baked_warp = True
         status.background_calls += 1
         return status.baked_warp
 
@@ -138,6 +233,7 @@ class CacheEffect(Effect):
         layer: Layer,
         delta_edits: EditStack,
         bg_fn: Callable[..., Any],
+        render_key: RenderKey,
         has_user_effects: bool = False,
         has_dynamic_following: bool = False,
     ) -> None:
@@ -146,6 +242,7 @@ class CacheEffect(Effect):
         self.layer = layer
         self.delta_edits = delta_edits
         self.bg_fn = bg_fn
+        self.render_key = render_key
         self.has_user_effects = has_user_effects
         self.has_dynamic_following = has_dynamic_following
 
@@ -167,11 +264,17 @@ class CacheEffect(Effect):
             image = bg
         elif self.status.baked_warp is None:
             self.status.baked_warp = image.crop()
+            self.status.owns_baked_warp = True
             image = self.status.baked_warp
 
         # Atualiza metadados de estado após a captura do baked_warp
         self.status.matrix = self.layer.matrix.copy()
         self.status.matrix_2x2_bytes = self.layer.matrix[:2, :2].tobytes()
+        self.status.baked_format = self.layer.format
+        self.status.baked_dtype = image.dtype
+        self.status.baked_frame_size = self.layer.global_region.size
+        self.status.baked_frame_offset = self.layer.control._offset
+        self.status.baked_render_key = self.render_key
         if self.status.baked_warp is not None:
             self.status.baked_edits_snapshot = tuple(
                 snapshot_edit(e) for e in self.layer._edits
@@ -216,6 +319,12 @@ class CaptureBakedEffectsEffect(Effect):
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         has_mask = self.layer.mask is not None and self.layer.mask.visible
+        if (
+            self.status.baked_effects is not None
+            and self.status.baked_effects is not image
+            and self.status.baked_effects is not self.status.baked_warp
+        ):
+            self.status.baked_effects.close()
         self.status.baked_effects = image
         self.status.baked_effects_snapshot = tuple(
             snapshot_effect(e) for e in self.static_effects
@@ -227,16 +336,25 @@ class CaptureBakedEffectsEffect(Effect):
         )
 
 
-def _build_cached_view(layer: Layer, status: LayerFrameState) -> CachedLayerView:
+def _build_cached_view(
+    layer: Layer,
+    status: LayerFrameState,
+    surface: SurfaceProtocol | None = None,
+) -> CachedLayerView:
     """Constrói uma CachedLayerView isolada para a camada sem mutar a Layer real."""
     status.background_calls = 0
     bg_fn = wrap_background(status, layer.background)
+    render_key = _compute_render_key(layer, surface)
 
-    # 1. Distorção da matriz (rotação e escala 2x2): se mudou, o warp é inválido
+    # 1. Distorção 2x2 e assinatura de saída (size, offset, format, dtype, viewport zoom, clip)
     curr_2x2_bytes = layer.matrix[:2, :2].tobytes()
     matrix_changed = (
         status.matrix_2x2_bytes is None
         or curr_2x2_bytes != status.matrix_2x2_bytes
+    )
+    render_key_changed = (
+        status.baked_render_key is not None
+        and render_key != status.baked_render_key
     )
 
     # 2. Verificar integridade dos edits que compõem o baked_warp
@@ -285,20 +403,16 @@ def _build_cached_view(layer: Layer, status: LayerFrameState) -> CachedLayerView
         and current_static_snapshot != status.baked_effects_snapshot
     )
 
-    # 4. Invalidação de bakes
+    # 4. Invalidação de bakes (liberando buffers substituídos deterministicamente)
     has_new_edits = (
         status.baked_warp is not None
         and len(layer._edits) > len(status.baked_edits_snapshot)
     )
 
-    if matrix_changed or edits_changed:
-        status.baked_warp = None
-        status.baked_effects = None
-        status.baked_edits_snapshot = ()
-        status.baked_effects_snapshot = ()
+    if matrix_changed or render_key_changed or edits_changed:
+        status.release_all()
     elif effects_changed or has_new_edits:
-        status.baked_effects = None
-        status.baked_effects_snapshot = ()
+        status.release_effects()
 
     # 5. Preparar os edits na view (sem mutar layer._edits)
     if status.baked_warp is None:
@@ -315,6 +429,7 @@ def _build_cached_view(layer: Layer, status: LayerFrameState) -> CachedLayerView
                 layer,
                 view_edits,
                 bg_fn,
+                render_key,
                 has_user_effects=has_user_effects,
                 has_dynamic_following=has_dynamic,
             ),
@@ -327,6 +442,7 @@ def _build_cached_view(layer: Layer, status: LayerFrameState) -> CachedLayerView
                 layer,
                 view_edits,
                 bg_fn,
+                render_key,
                 has_user_effects=has_user_effects,
                 has_dynamic_following=True,
             ),
@@ -346,6 +462,7 @@ def _build_cached_view(layer: Layer, status: LayerFrameState) -> CachedLayerView
                 layer,
                 view_edits,
                 bg_fn,
+                render_key,
                 has_user_effects=has_user_effects,
                 has_dynamic_following=True,
             ),
@@ -358,6 +475,7 @@ def _build_cached_view(layer: Layer, status: LayerFrameState) -> CachedLayerView
                 layer,
                 view_edits,
                 bg_fn,
+                render_key,
                 has_user_effects=has_user_effects,
             )
         ])
@@ -387,7 +505,7 @@ class LayerCache(AbstractLayerCache):
             self._states[target] = LayerFrameState()
 
     def unregister(self, item: Layer | Container) -> None:
-        """Remove a camada ou contêiner do gerenciamento de cache."""
+        """Remove a camada ou contêiner do gerenciamento de cache e libera buffers."""
         target = getattr(item, "_target", item)
         if isinstance(target, Container):
             for child in target:
@@ -398,12 +516,26 @@ class LayerCache(AbstractLayerCache):
         if not isinstance(target, Layer):
             return
 
-        self._states.pop(target, None)
+        state = self._states.pop(target, None)
+        if state is not None:
+            state.release_all()
+
+    def clear(self) -> None:
+        """Invalida e fecha todos os buffers pré-assados mantendo as camadas registradas."""
+        for state in self._states.values():
+            state.release_all()
+
+    def close(self) -> None:
+        """Libera todos os buffers pré-assados e limpa todos os registros do cache."""
+        for state in list(self._states.values()):
+            state.release_all()
+        self._states.clear()
 
     def wrap(
         self,
         target: BaseLayer | Container | Sequence[BaseLayer],
         effective_region: Region | None = None,
+        surface: SurfaceProtocol | None = None,
     ) -> Any:
         """Retorna view/sequência cacheada para Layer, GroupLayer, Container ou Sequence."""
         raw = getattr(target, "_target", target)
@@ -416,25 +548,29 @@ class LayerCache(AbstractLayerCache):
                     return target
                 if (raw.global_region & effective_region).size != raw.global_region.size:
                     return target
-            return _build_cached_view(raw, self._states[raw])
+            return _build_cached_view(raw, self._states[raw], surface=surface)
 
         if isinstance(raw, GroupLayer):
             children = list(raw)
-            wrapped = [self.wrap(child, effective_region) for child in children]
+            wrapped = [self.wrap(child, effective_region, surface=surface) for child in children]
             if all(w is c for w, c in zip(wrapped, children)):
                 return target
             return CachedGroupView(raw, wrapped)
 
         if isinstance(raw, (Container, Sequence)) and not isinstance(raw, (str, bytes)):
             items = list(raw)
-            wrapped = [self.wrap(item, effective_region) for item in items]
+            wrapped = [self.wrap(item, effective_region, surface=surface) for item in items]
             if all(w is c for w, c in zip(wrapped, items)):
                 return target
             return wrapped
 
         return target
 
-    def is_dirty(self, layer: Layer) -> bool:
+    def is_dirty(
+        self,
+        layer: Layer,
+        surface: SurfaceProtocol | None = None,
+    ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         target = getattr(layer, "_target", layer)
         if target not in self._states:
@@ -443,6 +579,29 @@ class LayerCache(AbstractLayerCache):
         if status.baked_warp is None or status.matrix_2x2_bytes is None:
             return True
         if target.matrix[:2, :2].tobytes() != status.matrix_2x2_bytes:
+            return True
+        if status.baked_format is not None and target.format != status.baked_format:
+            return True
+        if (
+            status.baked_frame_size is not None
+            and target.global_region.size != status.baked_frame_size
+        ):
+            return True
+        if (
+            status.baked_frame_offset is not None
+            and target.control._offset != status.baked_frame_offset
+        ):
+            return True
+        if (
+            status.baked_dtype is not None
+            and _resolve_layer_dtype(target) != status.baked_dtype
+        ):
+            return True
+        if (
+            surface is not None
+            and status.baked_render_key is not None
+            and _compute_render_key(target, surface) != status.baked_render_key
+        ):
             return True
         if len(target._edits) != len(status.baked_edits_snapshot):
             return True
@@ -479,10 +638,16 @@ class LayerCache(AbstractLayerCache):
         if target not in self._states:
             self.register(target)
         status = self._states[target]
+        status.release_all()
         status.baked_warp = image
-        status.baked_effects = None
+        status.owns_baked_warp = False
         status.matrix = target.matrix.copy() if matrix is None else matrix.copy()
         status.matrix_2x2_bytes = status.matrix[:2, :2].tobytes()
+        status.baked_format = image.format
+        status.baked_dtype = image.dtype
+        status.baked_frame_size = target.global_region.size
+        status.baked_frame_offset = target.control._offset
+        status.baked_render_key = None
         status.baked_edits_snapshot = tuple(snapshot_edit(e) for e in target._edits)
         status.baked_effects_snapshot = ()
 

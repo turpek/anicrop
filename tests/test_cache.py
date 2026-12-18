@@ -24,9 +24,10 @@ from anicrop.enums import BlendMode, ImageFormat
 from anicrop.filter import BlurFilter
 from anicrop.image import Image
 from anicrop.layer import Layer
-from anicrop.render import CanvasRender
+from anicrop.render import CanvasRender, ViewportRender
 from anicrop.spatial import Region
 from anicrop.transform import create_pivot_transform_rel, mat_rotation
+from anicrop.viewport import Viewport
 
 
 def make_img(
@@ -925,3 +926,164 @@ def test_cache_with_new_edit_outside_canvas_preserves_previous_render():
     res2 = renderer.render_scene([layer], canvas, cache=cache)
 
     assert np.array_equal(res2[...], res1[...])
+
+
+def test_layer_cache_invalidates_on_viewport_zoom_change():
+    """Valida que mudar viewport.zoom invalida baked_warp e iguala render sem cache."""
+    canvas = Canvas.from_size(100, 100)
+    viewport = Viewport((100, 100), canvas=canvas)
+    layer = Layer(make_img(40, 40, color=(200, 50, 30, 255)))
+    layer.region = Region.from_rect(30, 30, 40, 40)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = ViewportRender()
+
+    renderer.render_scene([layer], viewport, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    warp_zoom_1 = status.baked_warp
+    assert warp_zoom_1 is not None
+
+    viewport.zoom = 2.0
+    out_cached = renderer.render_scene([layer], viewport, cache=cache)
+    out_clean = renderer.render_scene([layer], viewport)
+
+    assert status.baked_warp is not warp_zoom_1
+    assert np.array_equal(out_cached[...], out_clean[...])
+
+
+def test_layer_cache_reuses_baked_warp_during_viewport_pan():
+    """Valida que pan na viewport mantendo camada visivel reaproveita baked_warp."""
+    canvas = Canvas.from_size(200, 200)
+    viewport = Viewport((200, 200), canvas=canvas)
+    layer = Layer(make_img(40, 40, color=(0, 180, 90, 255)))
+    layer.region = Region.from_rect(80, 80, 40, 40)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = ViewportRender()
+
+    renderer.render_scene([layer], viewport, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    first_warp = status.baked_warp
+    assert first_warp is not None
+
+    viewport.region += (10, 10)
+    out_cached = renderer.render_scene([layer], viewport, cache=cache)
+    out_clean = renderer.render_scene([layer], viewport)
+
+    assert status.baked_warp is first_warp
+    assert np.array_equal(out_cached[...], out_clean[...])
+
+
+def test_layer_cache_invalidates_on_layout_resize_bounds():
+    """Valida que layer.layout.resize_bounds invalida baked_warp e iguala render limpo."""
+    canvas = Canvas.from_size(120, 120)
+    layer = Layer(make_img(40, 40, color=(50, 100, 220, 255)))
+    layer.region = Region.from_rect(40, 40, 40, 40)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
+
+    layer.layout.resize_bounds(80, 80)
+    assert cache.is_dirty(layer) is True
+    out_cached = renderer.render_scene([layer], canvas, cache=cache)
+    out_clean = renderer.render_scene([layer], canvas)
+
+    assert status.baked_warp is not orig_warp
+    assert np.array_equal(out_cached[...], out_clean[...])
+
+
+def test_layer_cache_invalidates_on_layer_format_change():
+    """Valida que alterar layer.format invalida baked_warp e re-renderiza no novo formato."""
+    canvas = Canvas.from_size(60, 60)
+    layer = Layer(make_img(40, 40, color=(255, 0, 0, 255)))
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
+
+    layer.format = ImageFormat.BGRA
+    assert cache.is_dirty(layer) is True
+    out_cached = renderer.render_scene([layer], canvas, cache=cache)
+    out_clean = renderer.render_scene([layer], canvas)
+
+    assert status.baked_warp is not orig_warp
+    assert status.baked_format == ImageFormat.BGRA
+    assert np.array_equal(out_cached[...], out_clean[...])
+
+
+def test_layer_cache_invalidates_when_layer_clips_canvas_edge():
+    """Valida que arrastar camada parcialmente para fora da borda do canvas invalida baked_warp."""
+    canvas = Canvas.from_size(100, 100)
+    layer = Layer(make_img(40, 40, color=(10, 200, 100, 255)))
+    layer.region = Region.from_rect(20, 20, 40, 40)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
+
+    layer.transform.translate(-40, 0)
+    out_cached = renderer.render_scene([layer], canvas, cache=cache)
+    out_clean = renderer.render_scene([layer], canvas)
+
+    assert status.baked_warp is not orig_warp
+    assert np.array_equal(out_cached[...], out_clean[...])
+
+
+def test_layer_cache_closes_owned_buffers_on_invalidation_and_close(mocker):
+    """Valida que buffers owned sao fechados em invalidacao, unregister e cache.close."""
+    canvas = Canvas.from_size(60, 60)
+    layer = Layer(make_img(40, 40, color=(255, 255, 0, 255)))
+    layer.effects.add(BlurFilter(radius=2.0))
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    assert status.baked_warp is not None
+    assert status.baked_effects is not None
+
+    spy_warp_close = mocker.spy(status.baked_warp, "close")
+    spy_effects_close = mocker.spy(status.baked_effects, "close")
+
+    cache.close()
+
+    assert spy_warp_close.call_count == 1
+    assert spy_effects_close.call_count == 1
+    assert cache.get_state(layer) is None
+
+
+def test_layer_cache_does_not_close_external_set_baked_buffer(mocker):
+    """Valida que buffer externo injetado via set_baked nao e fechado ao limpar cache."""
+    layer = Layer(make_img(30, 30))
+    external_baked = make_img(30, 30, (0, 255, 0, 255))
+    spy_close = mocker.spy(external_baked, "close")
+
+    cache = LayerCache()
+    cache.set_baked(layer, external_baked)
+    cache.clear()
+
+    assert spy_close.call_count == 0
+    assert cache.is_dirty(layer) is True

@@ -708,7 +708,11 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         cache: AbstractLayerCache | None = None,
     ) -> Image:
         with freeze_geometry(container):
-            render_nodes = cache.wrap(container) if cache is not None else container
+            render_nodes = (
+                cache.wrap(container, surface=surface)
+                if cache is not None
+                else container
+            )
             traverser = SceneTraverser(
                 self,
                 surface,
@@ -741,7 +745,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         effective_region = surface.region & view_region
         with freeze_geometry(container):
             render_nodes = (
-                cache.wrap(container, effective_region)
+                cache.wrap(container, effective_region, surface=surface)
                 if cache is not None
                 else container
             )

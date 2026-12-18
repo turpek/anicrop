@@ -1300,7 +1300,7 @@ def test_render_scene_harmonizes_rgb_layer_on_bgra_canvas():
 
 
 def test_render_scene_invoca_wrap_do_cache(mocker):
-    """Valida se render_scene invoca cache.wrap na entrada com o container."""
+    """Valida se render_scene invoca cache.wrap na entrada com container e surface."""
     stack = LayerStack()
     stack.append(make_layer(w=40, h=40))
     canvas = Canvas.from_size(50, 50)
@@ -1310,11 +1310,11 @@ def test_render_scene_invoca_wrap_do_cache(mocker):
     mock_cache.wrap.return_value = stack
     _ = renderer.render_scene(stack, canvas, cache=mock_cache)
 
-    mock_cache.wrap.assert_called_once_with(stack)
+    mock_cache.wrap.assert_called_once_with(stack, surface=canvas)
 
 
 def test_render_patch_invoca_wrap_do_cache(mocker):
-    """Valida se render_patch invoca cache.wrap na entrada repassando effective_region."""
+    """Valida se render_patch invoca cache.wrap repassando effective_region e surface."""
     stack = LayerStack()
     stack.append(make_layer(w=40, h=40))
     canvas = Canvas.from_size(50, 50)
@@ -1326,7 +1326,9 @@ def test_render_patch_invoca_wrap_do_cache(mocker):
         stack, canvas, Region.from_size(30, 30), cache=mock_cache
     )
 
-    mock_cache.wrap.assert_called_once_with(stack, Region.from_size(30, 30))
+    mock_cache.wrap.assert_called_once_with(
+        stack, Region.from_size(30, 30), surface=canvas
+    )
 
 
 def test_render_container_repassa_parametro_cache(mocker):
@@ -1338,7 +1340,10 @@ def test_render_container_repassa_parametro_cache(mocker):
     mock_cache.wrap.return_value = [layer]
     _ = renderer.render_container([layer], cache=mock_cache)
 
-    mock_cache.wrap.assert_called_once_with([layer])
+    mock_cache.wrap.assert_called_once()
+    args, kwargs = mock_cache.wrap.call_args
+    assert args == ([layer],)
+    assert isinstance(kwargs["surface"], Canvas)
 
 
 def test_render_layer_repassa_parametro_cache(mocker):

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer, Container
+    from anicrop.frame import SurfaceProtocol
     from anicrop.layer import Layer
     from anicrop.spatial import Region
 
@@ -30,6 +31,7 @@ class AbstractLayerCache(ABC):
         self,
         target: BaseLayer | Container | Sequence[BaseLayer],
         effective_region: Region | None = None,
+        surface: SurfaceProtocol | None = None,
     ) -> Any:
         """Retorna view/sequência cacheada na entrada da renderização sem mutar os nós originais."""
         pass
