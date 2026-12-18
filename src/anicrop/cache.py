@@ -10,6 +10,8 @@ from anicrop.edit_layer import EditStack
 from anicrop.effect import BoundEffect, Effect, EffectStack
 from anicrop.frame import expand_bounds
 from anicrop.interfaces.cache import AbstractLayerCache, Cacheable
+from anicrop.interfaces.container import AbstractGroupLayer
+from anicrop.interfaces.layer import AbstractLeafLayer
 from anicrop.layer import Layer
 from anicrop.spatial import Point, Region, rect_to_region
 from anicrop.transform import calculate_new_rect
@@ -47,15 +49,15 @@ def snapshot_edit(edit: EditLayer) -> tuple[ref[EditLayer], dict[str, Any]]:
     return (ref(edit), state)
 
 
-def _resolve_layer_dtype(layer: Layer) -> np.dtype:
-    for edit in layer._edits:
+def _resolve_layer_dtype(layer: AbstractLeafLayer) -> np.dtype:
+    for edit in layer.edits:
         if edit.visible:
             return edit.image.dtype
     return np.dtype(np.uint8)
 
 
 def _compute_surface_key(
-    layer: Layer, surface: SurfaceProtocol | None
+    layer: AbstractLeafLayer, surface: SurfaceProtocol | None
 ) -> tuple[tuple[float, float, float, float], Point | None]:
     """Extrai escala da câmera (Viewport) e tamanho efetivo de recorte na superfície."""
     if surface is None:
@@ -107,7 +109,9 @@ def _compute_surface_key(
     return (1.0, 1.0, 1.0, 1.0), clip_size
 
 
-def _compute_render_key(layer: Layer, surface: SurfaceProtocol | None) -> RenderKey:
+def _compute_render_key(
+    layer: AbstractLeafLayer, surface: SurfaceProtocol | None
+) -> RenderKey:
     """Calcula a assinatura completa de saída/geometria que governa o baked_warp."""
     view_scale, clip_size = _compute_surface_key(layer, surface)
     return (
@@ -115,7 +119,7 @@ def _compute_render_key(layer: Layer, surface: SurfaceProtocol | None) -> Render
         layer.control._offset,
         layer.format,
         _resolve_layer_dtype(layer),
-        layer._effects.get_padding(),
+        layer.effects.get_padding(),
         view_scale,
         clip_size,
     )
@@ -192,7 +196,7 @@ class CachedLayerView:
 
     def __init__(
         self,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         edits: EditStack,
         effects: EffectStack,
         background: Callable[..., Any],
@@ -238,9 +242,11 @@ class CachedGroupView:
 
 
 BaseLayer.register(CachedLayerView)
+AbstractLeafLayer.register(CachedLayerView)
 Layer.register(CachedLayerView)
 BaseLayer.register(CachedGroupView)
 Container.register(CachedGroupView)
+AbstractGroupLayer.register(CachedGroupView)
 GroupLayer.register(CachedGroupView)
 
 
@@ -250,7 +256,7 @@ class CacheEffect(Effect):
     def __init__(
         self,
         status: LayerFrameState,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         delta_edits: EditStack,
         bg_fn: Callable[..., Any],
         render_key: RenderKey,
@@ -267,7 +273,7 @@ class CacheEffect(Effect):
         self.has_dynamic_following = has_dynamic_following
 
     def get_padding(self) -> tuple[int, int, int, int]:
-        return self.layer._effects.get_padding()
+        return self.layer.effects.get_padding()
 
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
         return None
@@ -297,7 +303,7 @@ class CacheEffect(Effect):
         self.status.baked_render_key = self.render_key
         if self.status.baked_warp is not None:
             self.status.baked_edits_snapshot = tuple(
-                snapshot_edit(e) for e in self.layer._edits
+                snapshot_edit(e) for e in self.layer.edits
             )
 
         # 2. Se já temos o bake dos efeitos prontos:
@@ -321,7 +327,7 @@ class CaptureBakedEffectsEffect(Effect):
     def __init__(
         self,
         status: LayerFrameState,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         static_effects: list[Effect] | None = None,
         has_dynamic_following: bool = False,
     ) -> None:
@@ -357,7 +363,7 @@ class CaptureBakedEffectsEffect(Effect):
 
 
 def _build_cached_view(
-    layer: Layer,
+    layer: AbstractLeafLayer,
     status: LayerFrameState,
     surface: SurfaceProtocol | None = None,
 ) -> CachedLayerView:
@@ -380,11 +386,11 @@ def _build_cached_view(
     # 2. Verificar integridade dos edits que compõem o baked_warp
     edits_changed = False
     if status.baked_warp is not None:
-        if len(layer._edits) < len(status.baked_edits_snapshot):
+        if len(layer.edits) < len(status.baked_edits_snapshot):
             edits_changed = True
         else:
             for (saved_ref, saved_state), current in zip(
-                status.baked_edits_snapshot, layer._edits
+                status.baked_edits_snapshot, layer.edits
             ):
                 curr_state = (
                     current.cache_state()
@@ -396,7 +402,7 @@ def _build_cached_view(
                     break
 
     # 3. Particionar efeitos entre estáticos e dinâmicos e verificar snapshot
-    visible_user_effects = [e for e in layer._effects if e.visible]
+    visible_user_effects = [e for e in layer.effects if e.visible]
 
     first_dynamic_idx = -1
     for i, eff in enumerate(visible_user_effects):
@@ -426,7 +432,7 @@ def _build_cached_view(
     # 4. Invalidação de bakes (liberando buffers substituídos deterministicamente)
     has_new_edits = (
         status.baked_warp is not None
-        and len(layer._edits) > len(status.baked_edits_snapshot)
+        and len(layer.edits) > len(status.baked_edits_snapshot)
     )
 
     if matrix_changed or render_key_changed or edits_changed:
@@ -434,12 +440,12 @@ def _build_cached_view(
     elif effects_changed or has_new_edits:
         status.release_effects()
 
-    # 5. Preparar os edits na view (sem mutar layer._edits)
+    # 5. Preparar os edits na view (sem mutar layer.edits)
     if status.baked_warp is None:
-        status.baked_edits_snapshot = tuple(snapshot_edit(e) for e in layer._edits)
-        view_edits = EditStack(layer._edits)
+        status.baked_edits_snapshot = tuple(snapshot_edit(e) for e in layer.edits)
+        view_edits = EditStack(layer.edits)
     else:
-        view_edits = EditStack(layer._edits[len(status.baked_edits_snapshot):])
+        view_edits = EditStack(layer.edits[len(status.baked_edits_snapshot):])
 
     # 6. Preparar os efeitos na view (sem mutar layer._effects)
     if status.baked_effects is not None:
@@ -507,33 +513,35 @@ class LayerCache(AbstractLayerCache):
     """Gerenciador central de cache incremental baseado em CachedLayerView."""
 
     def __init__(self) -> None:
-        self._states: WeakKeyDictionary[Layer, LayerFrameState] = WeakKeyDictionary()
+        self._states: WeakKeyDictionary[AbstractLeafLayer, LayerFrameState] = (
+            WeakKeyDictionary()
+        )
 
-    def register(self, item: Layer | Container) -> None:
+    def register(self, item: AbstractLeafLayer | Container) -> None:
         """Registra a camada ou contêiner (recursivo) para gerenciamento de cache."""
         target = getattr(item, "_target", item)
         if isinstance(target, Container):
             for child in target:
-                if isinstance(child, (Layer, Container)):
+                if isinstance(child, (AbstractLeafLayer, Container)):
                     self.register(child)
             return
 
-        if not isinstance(target, Layer):
+        if not isinstance(target, AbstractLeafLayer):
             return
 
         if target not in self._states:
             self._states[target] = LayerFrameState()
 
-    def unregister(self, item: Layer | Container) -> None:
+    def unregister(self, item: AbstractLeafLayer | Container) -> None:
         """Remove a camada ou contêiner do gerenciamento de cache e libera buffers."""
         target = getattr(item, "_target", item)
         if isinstance(target, Container):
             for child in target:
-                if isinstance(child, (Layer, Container)):
+                if isinstance(child, (AbstractLeafLayer, Container)):
                     self.unregister(child)
             return
 
-        if not isinstance(target, Layer):
+        if not isinstance(target, AbstractLeafLayer):
             return
 
         state = self._states.pop(target, None)
@@ -560,7 +568,7 @@ class LayerCache(AbstractLayerCache):
         """Retorna view/sequência cacheada para Layer, GroupLayer, Container ou Sequence."""
         raw = getattr(target, "_target", target)
 
-        if isinstance(raw, Layer):
+        if isinstance(raw, AbstractLeafLayer):
             if raw not in self._states:
                 return target
             if effective_region is not None:
@@ -589,7 +597,7 @@ class LayerCache(AbstractLayerCache):
 
     def is_dirty(
         self,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         surface: SurfaceProtocol | None = None,
     ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
@@ -624,10 +632,10 @@ class LayerCache(AbstractLayerCache):
             and _compute_render_key(target, surface) != status.baked_render_key
         ):
             return True
-        if len(target._edits) != len(status.baked_edits_snapshot):
+        if len(target.edits) != len(status.baked_edits_snapshot):
             return True
         for (saved_ref, saved_state), current in zip(
-            status.baked_edits_snapshot, target._edits
+            status.baked_edits_snapshot, target.edits
         ):
             curr_state = (
                 current.cache_state()
@@ -637,7 +645,7 @@ class LayerCache(AbstractLayerCache):
             if saved_ref() is not current or saved_state != curr_state:
                 return True
         if status.baked_effects is not None:
-            visible_user_effects = [e for e in target._effects if e.visible]
+            visible_user_effects = [e for e in target.effects if e.visible]
             static_effects = []
             for eff in visible_user_effects:
                 if not is_cacheable_effect(eff):
@@ -650,7 +658,7 @@ class LayerCache(AbstractLayerCache):
 
     def set_baked(
         self,
-        layer: Layer,
+        layer: AbstractLeafLayer,
         image: Image,
         matrix: np.ndarray | None = None,
     ) -> None:
@@ -669,10 +677,10 @@ class LayerCache(AbstractLayerCache):
         status.baked_frame_size = target.global_region.size
         status.baked_frame_offset = target.control._offset
         status.baked_render_key = None
-        status.baked_edits_snapshot = tuple(snapshot_edit(e) for e in target._edits)
+        status.baked_edits_snapshot = tuple(snapshot_edit(e) for e in target.edits)
         status.baked_effects_snapshot = ()
 
-    def get_state(self, layer: Layer) -> LayerFrameState | None:
+    def get_state(self, layer: AbstractLeafLayer) -> LayerFrameState | None:
         """Retorna o estado de cache da camada, se registrada."""
         target = getattr(layer, "_target", layer)
         return self._states.get(target)

@@ -4,8 +4,14 @@ from anicrop.interfaces.canvas import AbstractCanvas
 from anicrop.interfaces.container import AbstractContainer, AbstractGroupLayer
 from anicrop.interfaces.content import ContentStrategy
 from anicrop.interfaces.io import AbstractImageIO, SaveOptions
-from anicrop.interfaces.layer import AbstractBaseLayer, AbstractLayer
+from anicrop.interfaces.layer import (
+    AbstractBaseLayer,
+    AbstractLayer,
+    AbstractLeafLayer,
+    AbstractTextLayer,
+)
 from anicrop.interfaces.layout import LayoutStrategy
+from anicrop.interfaces.text import AbstractTextRenderer
 
 __all__ = [
     "AbstractBaseLayer",
@@ -15,7 +21,10 @@ __all__ = [
     "AbstractImageIO",
     "AbstractLayer",
     "AbstractLayerCache",
+    "AbstractLeafLayer",
     "AbstractScratchBuffer",
+    "AbstractTextLayer",
+    "AbstractTextRenderer",
     "Cacheable",
     "ContentStrategy",
     "LayoutStrategy",

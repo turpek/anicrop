@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 import numpy as np
 
 from anicrop.canvas import Canvas
+from anicrop.interfaces.container import AbstractGroupLayer
 from anicrop.spatial import Point, Region, rect_to_region
 from anicrop.transform import (
     calculate_new_rect,
@@ -17,6 +18,7 @@ from anicrop.transform import (
 
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer
+    from anicrop.interfaces.layer import AbstractBaseLayer
     from anicrop.layer import EditLayer
     from anicrop.mask import Mask
     from anicrop.viewport import Viewport
@@ -46,7 +48,7 @@ def calculate_mask_rect(mask: Mask | None, matrix: np.ndarray) -> Region | None:
     return None
 
 
-def expand_bounds(bounds: Region, base: BaseLayer) -> Region:
+def expand_bounds(bounds: Region, base: AbstractBaseLayer) -> Region:
     """Expande os limites geométricos de um nó de acordo com o padding dos efeitos ativos."""
     if not base.effects:
         return bounds
@@ -211,7 +213,14 @@ class ViewportFrame(BaseFrame):
         effective_view = self._effective_view(
             screen_region, view_region, base.mask, matrix
         )
-        bounds = rect_to_region(calculate_new_rect(matrix, base.region.size))
+        if isinstance(base, AbstractGroupLayer):
+            bounds = rect_to_region(
+                calculate_region_rect(
+                    m_view, base.region if local else base.global_region
+                )
+            )
+        else:
+            bounds = rect_to_region(calculate_new_rect(matrix, base.region.size))
         bounds = self._expand_bounds(bounds, base)
 
         super().__init__(

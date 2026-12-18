@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Protocol, Sequence, runtime_checkable
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer, Container
     from anicrop.frame import SurfaceProtocol
-    from anicrop.layer import Layer
+    from anicrop.interfaces.layer import AbstractLeafLayer
     from anicrop.spatial import Region
 
 
@@ -37,16 +37,16 @@ class AbstractLayerCache(ABC):
         pass
 
     @abstractmethod
-    def is_dirty(self, layer: Layer) -> bool:
+    def is_dirty(self, layer: AbstractLeafLayer) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         pass
 
     @abstractmethod
-    def register(self, item: Layer | Container) -> None:
+    def register(self, item: AbstractLeafLayer | Container) -> None:
         """Registra a camada ou contêiner (recursivo) para gerenciamento de cache."""
         pass
 
     @abstractmethod
-    def unregister(self, item: Layer | Container) -> None:
+    def unregister(self, item: AbstractLeafLayer | Container) -> None:
         """Remove a camada ou contêiner do gerenciamento de cache."""
         pass
