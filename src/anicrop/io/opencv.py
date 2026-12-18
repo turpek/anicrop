@@ -9,7 +9,7 @@ import imagesize  # type: ignore[import-untyped]
 import numpy as np
 
 from anicrop.buffer import MMapBuffer
-from anicrop.color import convert_bgr_to_format, convert_image_format
+from anicrop.color import convert_bgr_to_format, convert_image_format, dtype_max_value
 from anicrop.enums import ImageFormat
 from anicrop.interfaces.io import AbstractImageIO, SaveOptions
 
@@ -147,36 +147,52 @@ def _apply_shrink_and_roi(
     return data
 
 
+def _to_uint8_for_jpeg(img_arr: np.ndarray) -> np.ndarray:
+    """Normaliza arrays uint16/float32 para uint8 antes da codificação JPEG."""
+    if img_arr.dtype == np.uint8:
+        return img_arr
+    max_val = dtype_max_value(img_arr.dtype)
+    return np.clip(
+        np.round((img_arr.astype(np.float32) / max_val) * 255.0), 0, 255
+    ).astype(np.uint8)
+
+
 def _flatten_alpha_to_background(
     img_arr: np.ndarray,
     format: ImageFormat,
     bg_color: tuple[int, ...],
 ) -> np.ndarray:
     """Mescla o canal alfa contra a cor sólida de fundo para formatos sem suporte a transparência."""
+    max_val = dtype_max_value(img_arr.dtype)
+    scale_to_u8 = 255.0 / max_val
+
     if format == ImageFormat.RGBA:
-        alpha = img_arr[..., 3:4].astype(np.float32) / 255.0
+        alpha = img_arr[..., 3:4].astype(np.float32) / max_val
         bg = np.array(bg_color[:3], dtype=np.float32)
-        rgb = img_arr[..., :3].astype(np.float32)
-        flattened = (rgb * alpha + bg * (1.0 - alpha)).clip(0, 255).astype(np.uint8)
+        rgb = img_arr[..., :3].astype(np.float32) * scale_to_u8
+        flattened = np.clip(
+            np.round(rgb * alpha + bg * (1.0 - alpha)), 0, 255
+        ).astype(np.uint8)
         return cv2.cvtColor(flattened, cv2.COLOR_RGB2BGR)
 
     elif format == ImageFormat.BGRA:
-        alpha = img_arr[..., 3:4].astype(np.float32) / 255.0
+        alpha = img_arr[..., 3:4].astype(np.float32) / max_val
         bg = np.array(bg_color[:3][::-1], dtype=np.float32)
-        bgr = img_arr[..., :3].astype(np.float32)
-        flattened = (bgr * alpha + bg * (1.0 - alpha)).clip(0, 255).astype(np.uint8)
-        return flattened
+        bgr = img_arr[..., :3].astype(np.float32) * scale_to_u8
+        return np.clip(
+            np.round(bgr * alpha + bg * (1.0 - alpha)), 0, 255
+        ).astype(np.uint8)
 
     elif format == ImageFormat.GRAY_ALPHA:
-        alpha = img_arr[..., 1:2].astype(np.float32) / 255.0
+        alpha = img_arr[..., 1:2].astype(np.float32) / max_val
         bg_gray = float(bg_color[0])
-        gray = img_arr[..., 0:1].astype(np.float32)
-        flattened = (
-            (gray * alpha + bg_gray * (1.0 - alpha)).clip(0, 255).astype(np.uint8)
-        )
+        gray = img_arr[..., 0:1].astype(np.float32) * scale_to_u8
+        flattened = np.clip(
+            np.round(gray * alpha + bg_gray * (1.0 - alpha)), 0, 255
+        ).astype(np.uint8)
         return flattened[:, :, 0]
 
-    return img_arr
+    return _to_uint8_for_jpeg(img_arr)
 
 
 def _prepare_bgr_for_export(
@@ -193,25 +209,28 @@ def _prepare_bgr_for_export(
         return _prepare_bgr_for_export(rgba, ImageFormat.RGBA, ext, options)
 
     if format == ImageFormat.RGBX:
-        return cv2.cvtColor(data[..., :3], cv2.COLOR_RGB2BGR)
+        out = cv2.cvtColor(data[..., :3], cv2.COLOR_RGB2BGR)
+        return _to_uint8_for_jpeg(out) if is_jpeg else out
 
     if is_jpeg and format in (ImageFormat.RGBA, ImageFormat.GRAY_ALPHA, ImageFormat.BGRA):
         return _flatten_alpha_to_background(data, format, options.bg_color)
 
     if format in (ImageFormat.BGR, ImageFormat.BGRA):
-        return data
+        return _to_uint8_for_jpeg(data) if is_jpeg else data
 
     if format == ImageFormat.RGBA:
         return cv2.cvtColor(data, cv2.COLOR_RGBA2BGRA)
     elif format == ImageFormat.RGB:
-        return cv2.cvtColor(data, cv2.COLOR_RGB2BGR)
+        out = cv2.cvtColor(data, cv2.COLOR_RGB2BGR)
+        return _to_uint8_for_jpeg(out) if is_jpeg else out
     elif format == ImageFormat.GRAY_ALPHA:
         gray_bgr = cv2.cvtColor(data[..., 0], cv2.COLOR_GRAY2BGR)
         return np.dstack([gray_bgr, data[..., 1]])
     elif format == ImageFormat.GRAY:
-        return data[..., 0] if data.ndim == 3 else data
+        out = data[..., 0] if data.ndim == 3 else data
+        return _to_uint8_for_jpeg(out) if is_jpeg else out
 
-    return data
+    return _to_uint8_for_jpeg(data) if is_jpeg else data
 
 
 def _build_opencv_params(ext: str, options: SaveOptions) -> list[int]:

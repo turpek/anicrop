@@ -487,6 +487,8 @@ def apply_post_processing(
         mask_result = render_edit(base.mask, frame, interp=interp)
         if mask_result is not None:
             mask_image, dst_local = mask_result
+            if not image.has_alpha:
+                image = image.to_format(image.format.with_alpha)
             base.mask.apply_modulation(image.view(dst_local), mask_image)
 
     return image

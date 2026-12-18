@@ -4,11 +4,21 @@ import cv2
 import numpy as np
 import pytest
 
-from anicrop.blend import solid_fill
+from anicrop.blend import (
+    _blend_multiply_numpy,
+    blend_clip,
+    blend_normal,
+    blend_normal_linear,
+    solid_fill,
+)
 from anicrop.canvas import Canvas
+from anicrop.color import convert_image_format
 from anicrop.config import config
 from anicrop.enums import ImageFormat
+from anicrop.filter import BlurFilter
 from anicrop.image import Image
+from anicrop.interfaces.io import SaveOptions
+from anicrop.io.opencv import OpenCVBackend
 from anicrop.layer import Layer
 from anicrop.render import CanvasRender
 
@@ -176,3 +186,239 @@ def test_image_open_dtype_none_preserves_native_dtype(tmp_path):
 
     assert img.dtype == np.uint16
     assert np.all(img[...] == 65535)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, half_val, atol",
+    [
+        pytest.param(np.uint8, 255, 128, 2, id="uint8"),
+        pytest.param(np.uint16, 65535, 32768, 4, id="uint16"),
+        pytest.param(np.float32, 1.0, 0.5, 1e-4, id="float32"),
+    ],
+)
+def test_color_rgba_prgba_roundtrip_multi_dtype(dtype, max_val, half_val, atol):
+    """Valida ida e volta RGBA <-> PRGBA preservando dtype e escala de pre-multiplicacao."""
+    rgba = np.full((4, 4, 4), [max_val, half_val, 0, half_val], dtype=dtype)
+
+    prgba = convert_image_format(rgba, ImageFormat.RGBA, ImageFormat.PRGBA)
+    back = convert_image_format(prgba, ImageFormat.PRGBA, ImageFormat.RGBA)
+    rgb = convert_image_format(prgba, ImageFormat.PRGBA, ImageFormat.RGB)
+    rgbx = convert_image_format(prgba, ImageFormat.PRGBA, ImageFormat.RGBX)
+
+    assert prgba.dtype == dtype
+    assert back.dtype == dtype
+    assert rgb.dtype == dtype
+    assert rgbx.dtype == dtype
+    np.testing.assert_allclose(prgba[0, 0, 0], half_val, atol=atol)
+    np.testing.assert_allclose(back[0, 0], [max_val, half_val, 0, half_val], atol=atol)
+    np.testing.assert_allclose(rgb[0, 0], [max_val, half_val, 0], atol=atol)
+    np.testing.assert_allclose(rgbx[0, 0, 3], max_val, atol=atol)
+
+
+@pytest.mark.parametrize(
+    "src_fmt, dst_fmt",
+    [
+        pytest.param(ImageFormat.RGB, ImageFormat.RGBX, id="rgb_to_rgbx"),
+        pytest.param(ImageFormat.RGB, ImageFormat.RGBA, id="rgb_to_rgba"),
+        pytest.param(ImageFormat.RGB, ImageFormat.PRGBA, id="rgb_to_prgba"),
+        pytest.param(ImageFormat.RGBX, ImageFormat.RGBA, id="rgbx_to_rgba"),
+        pytest.param(ImageFormat.RGBA, ImageFormat.RGBX, id="rgba_to_rgbx"),
+        pytest.param(ImageFormat.RGBX, ImageFormat.PRGBA, id="rgbx_to_prgba"),
+        pytest.param(ImageFormat.BGRA, ImageFormat.RGBX, id="bgra_to_rgbx"),
+        pytest.param(ImageFormat.GRAY, ImageFormat.GRAY_ALPHA, id="gray_to_gray_alpha"),
+        pytest.param(ImageFormat.RGB, ImageFormat.GRAY_ALPHA, id="rgb_to_gray_alpha"),
+        pytest.param(ImageFormat.BGR, ImageFormat.GRAY_ALPHA, id="bgr_to_gray_alpha"),
+    ],
+)
+@pytest.mark.parametrize(
+    "dtype, max_val",
+    [
+        pytest.param(np.uint16, 65535, id="uint16"),
+        pytest.param(np.float32, 1.0, id="float32"),
+    ],
+)
+def test_color_opaque_alpha_conversions_preserve_dtype(src_fmt, dst_fmt, dtype, max_val):
+    """Valida que conversoes que inserem alfa opaco preservam dtype e teto correto em uint16 e float32."""
+    src = np.full((4, 4, src_fmt.channels), max_val, dtype=dtype)
+
+    out = convert_image_format(src, src_fmt, dst_fmt)
+
+    assert out.dtype == dtype
+    assert out.shape == (4, 4, dst_fmt.channels)
+    np.testing.assert_allclose(out[..., -1], max_val)
+
+
+@pytest.mark.parametrize(
+    "src_fmt, dst_fmt",
+    [
+        pytest.param(ImageFormat.RGBX, ImageFormat.RGB, id="rgbx_to_rgb"),
+        pytest.param(ImageFormat.GRAY_ALPHA, ImageFormat.RGBA, id="gray_alpha_to_rgba"),
+        pytest.param(ImageFormat.RGBA, ImageFormat.GRAY_ALPHA, id="rgba_to_gray_alpha"),
+        pytest.param(ImageFormat.GRAY_ALPHA, ImageFormat.PRGBA, id="gray_alpha_to_prgba"),
+    ],
+)
+@pytest.mark.parametrize(
+    "dtype, half_val",
+    [
+        pytest.param(np.uint16, 32768, id="uint16"),
+        pytest.param(np.float32, 0.5, id="float32"),
+    ],
+)
+def test_color_channel_conversions_preserve_dtype(src_fmt, dst_fmt, dtype, half_val):
+    """Valida preservacao de dtype em conversoes entre GRAY_ALPHA, RGBX, RGBA e PRGBA."""
+    src = np.full((4, 4, src_fmt.channels), half_val, dtype=dtype)
+
+    out = convert_image_format(src, src_fmt, dst_fmt)
+
+    assert out.dtype == dtype
+    assert out.shape == (4, 4, dst_fmt.channels)
+
+
+@pytest.mark.parametrize(
+    "dtype, val, atol",
+    [
+        pytest.param(np.uint8, 200, 1, id="uint8"),
+        pytest.param(np.uint16, 50000, 2, id="uint16"),
+        pytest.param(np.float32, 0.75, 1e-4, id="float32"),
+    ],
+)
+def test_blur_filter_partial_strength_preserves_dtype(dtype, val, atol):
+    """Valida que BlurFilter com strength < 1.0 preserva dtype e escala em uint8, uint16 e float32."""
+    img = Image(np.full((12, 12, 4), val, dtype=dtype), ImageFormat.RGBA)
+    blur = BlurFilter(radius=2.0, strength=0.5)
+
+    out = blur.apply(img, np.identity(3, dtype=np.float32))
+
+    assert out.dtype == dtype
+    np.testing.assert_allclose(out[6, 6], val, atol=atol)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, half_val",
+    [
+        pytest.param(np.uint8, 255, 128, id="uint8"),
+        pytest.param(np.uint16, 65535, 32768, id="uint16"),
+        pytest.param(np.float32, 1.0, 0.5, id="float32"),
+    ],
+)
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        pytest.param(ImageFormat.RGBA, id="rgba"),
+        pytest.param(ImageFormat.BGRA, id="bgra"),
+        pytest.param(ImageFormat.GRAY_ALPHA, id="gray_alpha"),
+    ],
+)
+def test_opencv_jpeg_export_flattens_alpha_multi_dtype(tmp_path, dtype, max_val, half_val, fmt):
+    """Valida que OpenCVBackend achata alfa sobre bg_color corretamente ao salvar JPEG em uint8, uint16 e float32."""
+    data = np.zeros((16, 16, fmt.channels), dtype=dtype)
+    data[..., -1] = half_val
+    out_path = tmp_path / f"flat_{fmt.value}_{np.dtype(dtype).name}.jpg"
+    opts = SaveOptions(quality=100, bg_color=(255, 255, 255))
+
+    OpenCVBackend().write(out_path, data, fmt, opts)
+    decoded = cv2.imread(str(out_path), cv2.IMREAD_UNCHANGED)
+
+    assert decoded is not None
+    assert decoded.dtype == np.uint8
+    np.testing.assert_allclose(decoded[8, 8], 128, atol=4)
+
+
+@pytest.mark.parametrize(
+    "dtype, half_val",
+    [
+        pytest.param(np.uint16, 32768, id="uint16"),
+        pytest.param(np.float32, 0.5, id="float32"),
+    ],
+)
+def test_opencv_jpeg_export_opaque_rgb_multi_dtype(tmp_path, dtype, half_val):
+    """Valida que OpenCVBackend exporta RGB uint16 e float32 para JPEG escalando corretamente para 8-bit."""
+    data = np.full((16, 16, 3), half_val, dtype=dtype)
+    out_path = tmp_path / f"opaque_{np.dtype(dtype).name}.jpg"
+
+    OpenCVBackend().write(out_path, data, ImageFormat.RGB, SaveOptions(quality=100))
+    decoded = cv2.imread(str(out_path), cv2.IMREAD_UNCHANGED)
+
+    assert decoded is not None
+    assert decoded.dtype == np.uint8
+    np.testing.assert_allclose(decoded[8, 8], 128, atol=4)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, atol",
+    [
+        pytest.param(np.uint16, 65535, 200, id="uint16"),
+        pytest.param(np.float32, 1.0, 5e-3, id="float32"),
+    ],
+)
+def test_blend_normal_linear_multi_dtype(dtype, max_val, atol):
+    """Valida blend_normal_linear em uint16 e float32 sem truncar para uint8."""
+    base = Image(np.full((4, 4, 4), [0, 0, 0, max_val], dtype=dtype), ImageFormat.RGBA)
+    edit = Image(np.full((4, 4, 4), [max_val, max_val, max_val, max_val], dtype=dtype), ImageFormat.RGBA)
+
+    blend_normal_linear(base, edit, opacity=0.5)
+
+    expected_mid = (0.5 ** (1.0 / 2.2)) * max_val
+    assert base.dtype == dtype
+    np.testing.assert_allclose(base[0, 0, :3], expected_mid, atol=atol)
+    np.testing.assert_allclose(base[0, 0, 3], max_val, atol=atol)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, half_val, atol",
+    [
+        pytest.param(np.uint16, 65535, 32768, 4, id="uint16"),
+        pytest.param(np.float32, 1.0, 0.5, 1e-4, id="float32"),
+    ],
+)
+def test_blend_normal_prgba_multi_dtype(dtype, max_val, half_val, atol):
+    """Valida blend_normal com PRGBA sobre PRGBA e RGBX preservando escala em uint16 e float32."""
+    base_prgba = Image(np.full((4, 4, 4), [0, 0, max_val, max_val], dtype=dtype), ImageFormat.PRGBA)
+    edit_prgba = Image(np.full((4, 4, 4), [half_val, 0, 0, half_val], dtype=dtype), ImageFormat.PRGBA)
+    base_rgbx = Image(np.full((4, 4, 4), [0, 0, max_val, max_val], dtype=dtype), ImageFormat.RGBX)
+
+    blend_normal(base_prgba, edit_prgba, opacity=1.0)
+    blend_normal(base_rgbx, edit_prgba, opacity=1.0)
+
+    np.testing.assert_allclose(base_prgba[0, 0], [half_val, 0, half_val, max_val], atol=atol)
+    np.testing.assert_allclose(base_rgbx[0, 0], [half_val, 0, half_val, max_val], atol=atol)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, half_val, atol",
+    [
+        pytest.param(np.uint8, 255, 128, 1, id="uint8"),
+        pytest.param(np.uint16, 65535, 32768, 2, id="uint16"),
+        pytest.param(np.float32, 1.0, 0.5, 1e-4, id="float32"),
+    ],
+)
+def test_blend_clip_multi_dtype(dtype, max_val, half_val, atol):
+    """Valida blend_clip com e sem canal alfa preservando escala em uint8, uint16 e float32."""
+    base_rgba = Image(np.full((4, 4, 4), [half_val, 0, 0, max_val], dtype=dtype), ImageFormat.RGBA)
+    mask_rgba = Image(np.full((4, 4, 4), [max_val, max_val, max_val, 0], dtype=dtype), ImageFormat.RGBA)
+    base_rgb = Image(np.zeros((4, 4, 3), dtype=dtype), ImageFormat.RGB)
+    mask_gray = Image(np.full((4, 4, 1), half_val, dtype=dtype), ImageFormat.GRAY)
+
+    blend_clip(base_rgba, mask_rgba, opacity=1.0)
+    blend_clip(base_rgb, mask_gray, opacity=1.0)
+
+    np.testing.assert_allclose(base_rgba[0, 0], [max_val, max_val, max_val, 0], atol=atol)
+    np.testing.assert_allclose(base_rgb[0, 0], [half_val, half_val, half_val], atol=atol)
+
+
+@pytest.mark.parametrize(
+    "dtype, max_val, half_val, atol",
+    [
+        pytest.param(np.uint16, 65535, 32768, 4, id="uint16"),
+        pytest.param(np.float32, 1.0, 0.5, 1e-4, id="float32"),
+    ],
+)
+def test_blend_multiply_numpy_multi_dtype(dtype, max_val, half_val, atol):
+    """Valida _blend_multiply_numpy em uint16 e float32 sem truncar para uint8."""
+    base_rgba = np.full((4, 4, 4), [half_val, max_val, 0, max_val], dtype=dtype)
+    edit_rgba = np.full((4, 4, 4), [half_val, half_val, max_val, max_val], dtype=dtype)
+
+    _blend_multiply_numpy(base_rgba, edit_rgba, opacity=1.0)
+
+    quarter = max_val * 0.25
+    np.testing.assert_allclose(base_rgba[0, 0], [quarter, half_val, 0, max_val], atol=atol)

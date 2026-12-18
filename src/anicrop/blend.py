@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
 
+from anicrop.color import cast_to_dtype, dtype_max_value, opaque_alpha_for_dtype
 from anicrop.config import config
 from anicrop.enums import BlendMode, ImageFormat
 from anicrop.image import Image
@@ -107,9 +108,13 @@ def _blend_normal_linear_numpy(
 
     b_channels = 1 if b_view.shape[-1] in (1, 2) else 3
     e_channels = 1 if e_view.shape[-1] in (1, 2) else 3
+    b_max = dtype_max_value(b_view.dtype)
+    e_max = dtype_max_value(e_view.dtype)
 
     # 2. EXTRAÇÃO E LINEARIZAÇÃO DO OVERLAY (EDIT)
-    rgb_e_srgb = e_view[mask, :e_channels].astype(np.float32) / 255.0
+    rgb_e_srgb = np.clip(
+        e_view[mask, :e_channels].astype(np.float32) / e_max, 0.0, 1.0
+    )
 
     if b_channels == 3 and e_channels == 1:
         rgb_e_srgb = np.repeat(rgb_e_srgb, 3, axis=-1)
@@ -124,17 +129,19 @@ def _blend_normal_linear_numpy(
     rgb_e_lin = rgb_e_srgb**2.2
 
     if e_has_alpha:
-        alpha_e = (e_view[mask, -1:].astype(np.float32) / 255.0) * opacity
+        alpha_e = (e_view[mask, -1:].astype(np.float32) / e_max) * opacity
     else:
         alpha_e = np.full((np.count_nonzero(mask), 1), opacity, dtype=np.float32)
 
     # 3. MATEMÁTICA E DESLINEARIZAÇÃO (BASE)
-    rgb_b_srgb = b_view[mask, :b_channels].astype(np.float32) / 255.0
+    rgb_b_srgb = np.clip(
+        b_view[mask, :b_channels].astype(np.float32) / b_max, 0.0, 1.0
+    )
     rgb_b_lin = rgb_b_srgb**2.2  # Lineariza o fundo
 
     if b_has_alpha:
         # Fundo COM transparência
-        alpha_b = b_view[mask, -1:].astype(np.float32) / 255.0
+        alpha_b = b_view[mask, -1:].astype(np.float32) / b_max
 
         # Calcula o Alpha resultante da mesclagem (mesma fórmula Porter-Duff)
         out_a = alpha_e + alpha_b * (1.0 - alpha_e)
@@ -146,20 +153,20 @@ def _blend_normal_linear_numpy(
         ) / out_a_safe
 
         # DESLINEARIZA: Eleva a (1 / 2.2) para devolver a curva sRGB que o monitor espera ver
-        out_rgb_srgb = out_rgb_lin ** (1.0 / 2.2)
+        out_rgb_srgb = np.clip(out_rgb_lin, 0.0, 1.0) ** (1.0 / 2.2)
 
         # Injeta de volta (Cor sRGB e Alpha original)
-        b_view[mask, :b_channels] = np.clip(out_rgb_srgb * 255, 0, 255).astype(np.uint8)
-        b_view[mask, -1:] = np.clip(out_a * 255, 0, 255).astype(np.uint8)
+        b_view[mask, :b_channels] = cast_to_dtype(out_rgb_srgb * b_max, b_view.dtype)
+        b_view[mask, -1:] = cast_to_dtype(out_a * b_max, b_view.dtype)
 
     else:
         # Fundo SÓLIDO (Ex: RGB puro ou Grayscale)
         out_rgb_lin = (rgb_e_lin * alpha_e) + (rgb_b_lin * (1.0 - alpha_e))
 
         # Deslineariza o resultado final
-        out_rgb_srgb = out_rgb_lin ** (1.0 / 2.2)
+        out_rgb_srgb = np.clip(out_rgb_lin, 0.0, 1.0) ** (1.0 / 2.2)
 
-        b_view[mask, :b_channels] = np.clip(out_rgb_srgb * 255, 0, 255).astype(np.uint8)
+        b_view[mask, :b_channels] = cast_to_dtype(out_rgb_srgb * b_max, b_view.dtype)
 
 
 def blend_normal_linear(base: Image, edit: Image, opacity: float = 1.0) -> None:
@@ -204,18 +211,21 @@ def _blend_normal_prgba_numpy(
     if not np.any(mask):
         return
 
-    alpha_e = (e_view[mask, 3:4].astype(np.float32) / 255.0) * opacity
-    alpha_b = b_view[mask, 3:4].astype(np.float32) / 255.0
+    b_max = dtype_max_value(b_view.dtype)
+    e_max = dtype_max_value(e_view.dtype)
 
-    rgb_e = e_view[mask, :3].astype(np.float32) * opacity
-    rgb_b = b_view[mask, :3].astype(np.float32)
+    alpha_e = (e_view[mask, 3:4].astype(np.float32) / e_max) * opacity
+    alpha_b = b_view[mask, 3:4].astype(np.float32) / b_max
+
+    rgb_e = (e_view[mask, :3].astype(np.float32) / e_max) * opacity
+    rgb_b = b_view[mask, :3].astype(np.float32) / b_max
 
     inv_alpha_e = 1.0 - alpha_e
     out_rgb = rgb_e + rgb_b * inv_alpha_e
     out_a = alpha_e + alpha_b * inv_alpha_e
 
-    b_view[mask, :3] = np.clip(np.round(out_rgb), 0, 255).astype(np.uint8)
-    b_view[mask, 3:4] = np.clip(np.round(out_a * 255.0), 0, 255).astype(np.uint8)
+    b_view[mask, :3] = cast_to_dtype(out_rgb * b_max, b_view.dtype)
+    b_view[mask, 3:4] = cast_to_dtype(out_a * b_max, b_view.dtype)
 
 
 def _blend_prgba_over_opaque_numpy(
@@ -226,22 +236,20 @@ def _blend_prgba_over_opaque_numpy(
     if not np.any(mask):
         return
 
-    alpha_e = (e_view[mask, 3:4].astype(np.float32) / 255.0) * opacity
-    rgb_e = e_view[mask, :3].astype(np.float32) * opacity
-    rgb_b = b_view[mask, :3].astype(np.float32)
+    b_max = dtype_max_value(b_view.dtype)
+    e_max = dtype_max_value(e_view.dtype)
+
+    alpha_e = (e_view[mask, 3:4].astype(np.float32) / e_max) * opacity
+    rgb_e = (e_view[mask, :3].astype(np.float32) / e_max) * opacity
+    rgb_b = b_view[mask, :3].astype(np.float32) / b_max
 
     out_rgb = rgb_e + rgb_b * (1.0 - alpha_e)
-    b_view[mask, :3] = np.clip(np.round(out_rgb), 0, 255).astype(np.uint8)
+    b_view[mask, :3] = cast_to_dtype(out_rgb * b_max, b_view.dtype)
     if b_view.shape[-1] == 4:
-        b_view[mask, 3] = 255
+        b_view[mask, 3] = opaque_alpha_for_dtype(b_view.dtype)
 
 
-def _get_max_val(dtype: np.dtype) -> float:
-    if dtype == np.uint16:
-        return 65535.0
-    if np.issubdtype(dtype, np.floating):
-        return 1.0
-    return 255.0
+_get_max_val = dtype_max_value
 
 
 def _blend_normal_numpy(b_view: np.ndarray, e_view: np.ndarray, opacity: float) -> None:
@@ -638,30 +646,35 @@ def _blend_clip_numpy(base: Image, overlay: Image, opacity: float = 1.0) -> Imag
     b_view = b_arr[:h, :w]
     o_view = o_arr[:h, :w]
 
+    b_max = dtype_max_value(b_view.dtype)
+    o_max = dtype_max_value(o_view.dtype)
+
     if overlay.has_alpha:
-        factor = (o_view[..., -1:].astype(np.float32) / 255.0) * opacity
+        factor = (o_view[..., -1:].astype(np.float32) / o_max) * opacity
     else:
         if overlay.format in (ImageFormat.GRAY, ImageFormat.GRAY_ALPHA):
-            luma = o_view[..., 0:1].astype(np.float32) / 255.0
+            luma = o_view[..., 0:1].astype(np.float32) / o_max
         else:
             luma = (
-                0.299 * o_view[..., 0:1]
-                + 0.587 * o_view[..., 1:2]
-                + 0.114 * o_view[..., 2:3]
-            ).astype(np.float32) / 255.0
+                0.299 * o_view[..., 0:1].astype(np.float32)
+                + 0.587 * o_view[..., 1:2].astype(np.float32)
+                + 0.114 * o_view[..., 2:3].astype(np.float32)
+            ) / o_max
         factor = luma * opacity
 
     if base.has_alpha:
-        b_view[..., -1:] = np.clip(b_view[..., -1:] * factor, 0, 255).astype(np.uint8)
+        b_view[..., -1:] = cast_to_dtype(
+            b_view[..., -1:].astype(np.float32) * factor, b_view.dtype
+        )
         mask_zero = b_view[..., -1] == 0
-        b_view[mask_zero, :-1] = 255
+        b_view[mask_zero, :-1] = opaque_alpha_for_dtype(b_view.dtype)
     else:
         color_channels = 1 if base.format == ImageFormat.GRAY else 3
-        b_view[..., :color_channels] = np.clip(
-            b_view[..., :color_channels] * factor + 255.0 * (1.0 - factor),
-            0,
-            255,
-        ).astype(np.uint8)
+        blended = (
+            b_view[..., :color_channels].astype(np.float32) * factor
+            + b_max * (1.0 - factor)
+        )
+        b_view[..., :color_channels] = cast_to_dtype(blended, b_view.dtype)
 
     return base
 
@@ -691,7 +704,10 @@ def _blend_multiply_numpy(
     if not np.any(mask):
         return
 
-    rgb_e = e_view[mask, :e_channels].astype(np.float32) / 255.0
+    b_max = dtype_max_value(b_view.dtype)
+    e_max = dtype_max_value(e_view.dtype)
+
+    rgb_e = e_view[mask, :e_channels].astype(np.float32) / e_max
     if b_channels == 3 and e_channels == 1:
         rgb_e = np.repeat(rgb_e, 3, axis=-1)
     elif b_channels == 1 and e_channels == 3:
@@ -700,15 +716,15 @@ def _blend_multiply_numpy(
         )
 
     if e_has_alpha:
-        alpha_e = (e_view[mask, -1:].astype(np.float32) / 255.0) * opacity
+        alpha_e = (e_view[mask, -1:].astype(np.float32) / e_max) * opacity
     else:
         alpha_e = np.full((np.count_nonzero(mask), 1), opacity, dtype=np.float32)
 
-    rgb_b = b_view[mask, :b_channels].astype(np.float32) / 255.0
+    rgb_b = b_view[mask, :b_channels].astype(np.float32) / b_max
     rgb_mult = rgb_b * rgb_e
 
     if b_has_alpha:
-        alpha_b = b_view[mask, -1:].astype(np.float32) / 255.0
+        alpha_b = b_view[mask, -1:].astype(np.float32) / b_max
         out_a = alpha_e + alpha_b * (1.0 - alpha_e)
         out_a_safe = np.where(out_a == 0, 1.0, out_a)
 
@@ -718,11 +734,11 @@ def _blend_multiply_numpy(
             + alpha_e * alpha_b * rgb_mult
         ) / out_a_safe
 
-        b_view[mask, :b_channels] = np.clip(np.round(out_rgb * 255.0), 0, 255).astype(np.uint8)
-        b_view[mask, -1:] = np.clip(np.round(out_a * 255.0), 0, 255).astype(np.uint8)
+        b_view[mask, :b_channels] = cast_to_dtype(out_rgb * b_max, b_view.dtype)
+        b_view[mask, -1:] = cast_to_dtype(out_a * b_max, b_view.dtype)
     else:
         out_rgb = (1.0 - alpha_e) * rgb_b + alpha_e * rgb_mult
-        b_view[mask, :b_channels] = np.clip(np.round(out_rgb * 255.0), 0, 255).astype(np.uint8)
+        b_view[mask, :b_channels] = cast_to_dtype(out_rgb * b_max, b_view.dtype)
 
 
 def blend_multiply(base: Image, overlay: Image, opacity: float = 1.0) -> Image:
