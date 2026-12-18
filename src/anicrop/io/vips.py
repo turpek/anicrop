@@ -204,6 +204,12 @@ def _vips_save_file(
     ext = file_path.suffix.lower()
     path_str = str(file_path)
 
+    if options.dpi is not None:
+        vips_img = vips_img.copy(
+            xres=float(options.dpi[0]) / 25.4,
+            yres=float(options.dpi[1]) / 25.4,
+        )
+
     if ext in (".jpg", ".jpeg"):
         if format in (ImageFormat.RGBA, ImageFormat.GRAY_ALPHA) or vips_img.hasalpha():
             vips_img = vips_img.flatten(background=list(options.bg_color[:3]))

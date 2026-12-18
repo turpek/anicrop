@@ -55,6 +55,8 @@ def get_backend(
 
     if isinstance(name_or_instance, str):
         key = name_or_instance.lower()
+        if key == "pyvips":
+            key = "vips"
         if key not in _BACKENDS:
             raise KeyError(
                 f"Backend '{name_or_instance}' não encontrado. Disponíveis: {list(_BACKENDS.keys())}"

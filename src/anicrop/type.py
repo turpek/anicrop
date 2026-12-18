@@ -72,10 +72,16 @@ class Rotation:
         return NotImplemented
 
     def __add__(self, value: RotationInput) -> Rotation:
-        return Rotation(*self._apply_operation(value, add))
+        result = self._apply_operation(value, add)
+        if result is NotImplemented:
+            return NotImplemented
+        return Rotation(*result)
 
     def __sub__(self, value: RotationInput) -> Rotation:
-        return Rotation(*self._apply_operation(value, sub))
+        result = self._apply_operation(value, sub)
+        if result is NotImplemented:
+            return NotImplemented
+        return Rotation(*result)
 
     @property
     def pivot(self) -> tuple[float, float]:
@@ -95,7 +101,7 @@ class Rotation:
         theta = np.radians(self.angle)
         c, s = np.cos(theta), np.sin(theta)
 
-        m = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], dtype=np.float32)
+        m = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], dtype=np.float64)
         return m
 
 
@@ -167,4 +173,4 @@ class Scale:
     @property
     def matrix(self) -> np.ndarray:
         """Retorna a matriz de escala PURA (em torno de 0,0)"""
-        return np.array([[self.sx, 0, 0], [0, self.sy, 0], [0, 0, 1]], dtype=np.float32)
+        return np.array([[self.sx, 0, 0], [0, self.sy, 0], [0, 0, 1]], dtype=np.float64)
