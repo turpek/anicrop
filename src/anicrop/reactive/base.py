@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Generic, Iterator, TypeVar
 
-from anicrop.command import AttrCommand
+from anicrop.command import AttrCommand, Command
 from anicrop.history import Track
 from anicrop.reactive.registry import (
     ProxyRegistry,
@@ -179,7 +179,7 @@ class HistoryProxy(Generic[TargetT]):
             ):
                 setattr(target, name, clean_val)
                 return
-            cmd_cls = AttrCommand
+            cmd_cls: type[Command] = AttrCommand
             spec_policy = None
         else:
             cmd_cls = track.command or AttrCommand
