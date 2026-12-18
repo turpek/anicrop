@@ -122,8 +122,27 @@ class BaseFrame(ABC):
         m_edit_local = edit_layer.local_matrix
         m_total = self.matrix @ m_edit_local
 
-        a, b = float(m_total[0, 0]), float(m_total[0, 1])
-        c, d = float(m_total[1, 0]), float(m_total[1, 1])
+        m20, m21, m22 = (
+            float(m_total[2, 0]),
+            float(m_total[2, 1]),
+            float(m_total[2, 2]),
+        )
+        if m20 == 0.0 and m21 == 0.0 and m22 == 1.0:
+            a, b = float(m_total[0, 0]), float(m_total[0, 1])
+            c, d = float(m_total[1, 0]), float(m_total[1, 1])
+        else:
+            cx = float(edit_layer.region.width) * 0.5
+            cy = float(edit_layer.region.height) * 0.5
+            w = m20 * cx + m21 * cy + m22
+            if abs(w) <= 1e-9:
+                w = 1.0
+            nx = float(m_total[0, 0]) * cx + float(m_total[0, 1]) * cy + float(m_total[0, 2])
+            ny = float(m_total[1, 0]) * cx + float(m_total[1, 1]) * cy + float(m_total[1, 2])
+            inv_w2 = 1.0 / (w * w)
+            a = (float(m_total[0, 0]) * w - nx * m20) * inv_w2
+            b = (float(m_total[0, 1]) * w - nx * m21) * inv_w2
+            c = (float(m_total[1, 0]) * w - ny * m20) * inv_w2
+            d = (float(m_total[1, 1]) * w - ny * m21) * inv_w2
 
         p = a * a + b * b
         q = c * c + d * d

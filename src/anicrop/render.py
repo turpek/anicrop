@@ -33,6 +33,7 @@ from anicrop.transform import (
     calculate_region_rect,
     create_pivot_transform_rel,
     has_distortion,
+    is_perspective,
     mat_inverse,
     mat_rotation,
     mat_scale,
@@ -417,8 +418,13 @@ def render_image(
         return without_distortion(image, edit_bbox, dst_frame, dst_local, target_dst)
 
     # Executa o warp da imagem para a dest_region no espaço de destino
+    resolved_warp = (
+        WarpMode.PERSPECTIVE
+        if warp_mode == WarpMode.PERSPECTIVE or is_perspective(m_render)
+        else warp_mode
+    )
     pixel_data = warp_patch(
-        image, m_render, dst_patch, warp_mode, interp, dst=target_dst
+        image, m_render, dst_patch, resolved_warp, interp, dst=target_dst
     )
 
     if pixel_data is None:
