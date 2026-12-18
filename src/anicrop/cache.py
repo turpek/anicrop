@@ -49,6 +49,11 @@ def snapshot_edit(edit: EditLayer) -> tuple[ref[EditLayer], dict[str, Any]]:
     return (ref(edit), state)
 
 
+def _matrix_distortion_bytes(matrix: np.ndarray) -> bytes:
+    """Assinatura dos coeficientes de distorção 2x2 e projeção (exclui translação pura)."""
+    return matrix[:2, :2].tobytes() + matrix[2, :].tobytes()
+
+
 def _resolve_layer_dtype(layer: AbstractLeafLayer) -> np.dtype:
     for edit in layer.edits:
         if edit.visible:
@@ -295,7 +300,7 @@ class CacheEffect(Effect):
 
         # Atualiza metadados de estado após a captura do baked_warp
         self.status.matrix = self.layer.matrix.copy()
-        self.status.matrix_2x2_bytes = self.layer.matrix[:2, :2].tobytes()
+        self.status.matrix_2x2_bytes = _matrix_distortion_bytes(self.layer.matrix)
         self.status.baked_format = self.layer.format
         self.status.baked_dtype = image.dtype
         self.status.baked_frame_size = self.layer.global_region.size
@@ -373,7 +378,7 @@ def _build_cached_view(
     render_key = _compute_render_key(layer, surface)
 
     # 1. Distorção 2x2 e assinatura de saída (size, offset, format, dtype, viewport zoom, clip)
-    curr_2x2_bytes = layer.matrix[:2, :2].tobytes()
+    curr_2x2_bytes = _matrix_distortion_bytes(layer.matrix)
     matrix_changed = (
         status.matrix_2x2_bytes is None
         or curr_2x2_bytes != status.matrix_2x2_bytes
@@ -607,7 +612,7 @@ class LayerCache(AbstractLayerCache):
         status = self._states[target]
         if status.baked_warp is None or status.matrix_2x2_bytes is None:
             return True
-        if target.matrix[:2, :2].tobytes() != status.matrix_2x2_bytes:
+        if _matrix_distortion_bytes(target.matrix) != status.matrix_2x2_bytes:
             return True
         if status.baked_format is not None and target.format != status.baked_format:
             return True
@@ -671,7 +676,7 @@ class LayerCache(AbstractLayerCache):
         status.baked_warp = image
         status.owns_baked_warp = False
         status.matrix = target.matrix.copy() if matrix is None else matrix.copy()
-        status.matrix_2x2_bytes = status.matrix[:2, :2].tobytes()
+        status.matrix_2x2_bytes = _matrix_distortion_bytes(status.matrix)
         status.baked_format = image.format
         status.baked_dtype = image.dtype
         status.baked_frame_size = target.global_region.size

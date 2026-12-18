@@ -185,6 +185,66 @@ def mat_scale(sx: float, sy: float) -> np.ndarray:
     return np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float64)
 
 
+def mat_skew(angle_x: float = 0.0, angle_y: float = 0.0) -> np.ndarray:
+    """Cria matriz afim 3x3 de cisalhamento (shear) a partir de ângulos em graus."""
+    if abs(angle_x) >= 90.0 or abs(angle_y) >= 90.0:
+        raise ValueError(
+            f"Skew angles must be strictly between -90 and 90 degrees, got ({angle_x}, {angle_y})."
+        )
+    shx = math.tan(math.radians(angle_x))
+    shy = math.tan(math.radians(angle_y))
+    if abs(1.0 - shx * shy) <= 1e-12:
+        raise ValueError(
+            f"Skew combination ({angle_x}, {angle_y}) produces a singular matrix."
+        )
+    return np.array(
+        [[1.0, shx, 0.0], [shy, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64
+    )
+
+
+def mat_perspective(
+    src_points: Sequence[Point2D],
+    dst_points: Sequence[Point2D],
+) -> np.ndarray:
+    """Calcula a homografia 3x3 em float64 que mapeia 4 pontos de origem nos 4 pontos de destino."""
+    if len(src_points) != 4 or len(dst_points) != 4:
+        raise ValueError("Perspective transform requires exactly 4 source and 4 destination points.")
+
+    A = np.zeros((8, 8), dtype=np.float64)
+    b = np.zeros(8, dtype=np.float64)
+    for i, ((x, y), (u, v)) in enumerate(zip(src_points, dst_points)):
+        xf, yf, uf, vf = float(x), float(y), float(u), float(v)
+        r0 = 2 * i
+        r1 = r0 + 1
+        A[r0] = [xf, yf, 1.0, 0.0, 0.0, 0.0, -uf * xf, -uf * yf]
+        b[r0] = uf
+        A[r1] = [0.0, 0.0, 0.0, xf, yf, 1.0, -vf * xf, -vf * yf]
+        b[r1] = vf
+
+    try:
+        h = np.linalg.solve(A, b)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("Degenerate or collinear points in perspective transform.") from exc
+
+    return np.array(
+        [
+            [h[0], h[1], h[2]],
+            [h[3], h[4], h[5]],
+            [h[6], h[7], 1.0],
+        ],
+        dtype=np.float64,
+    )
+
+
+def is_perspective(matrix: np.ndarray, atol: float = 1e-9) -> bool:
+    """Retorna True se a matriz 3x3 possuir componentes projetivos (perspectiva)."""
+    return not (
+        math.isclose(float(matrix[2, 0]), 0.0, abs_tol=atol)
+        and math.isclose(float(matrix[2, 1]), 0.0, abs_tol=atol)
+        and math.isclose(float(matrix[2, 2]), 1.0, abs_tol=atol)
+    )
+
+
 def mat_pivot(transform: TransformState, size: Size2D) -> np.ndarray:
     return create_pivot_transform_rel(
         transform.matrix, size[0], size[1], *transform.pivot
@@ -325,6 +385,63 @@ class TScale(TransformBase):
         return self._pivot_fn(mat_scale(self._sx, self._sy), w, h, *self._pivots, x, y)
 
 
+class TSkew(TransformBase):
+    """Operação de cisalhamento (shear) 2D com pivô."""
+
+    def __init__(
+        self,
+        angle_x: float = 0.0,
+        angle_y: float = 0.0,
+        pivot_x: float = 0.5,
+        pivot_y: float = 0.5,
+        pivot_fn: Callable = create_pivot_transform_rel,
+    ):
+        self._angle_x = float(angle_x)
+        self._angle_y = float(angle_y)
+        self._mat = mat_skew(self._angle_x, self._angle_y)
+        self._pivots = pivot_x, pivot_y
+        self._pivot_fn = pivot_fn
+
+    def matrix(
+        self, size: Size2D = (0.0, 0.0), top_left: Point2D = (0.0, 0.0)
+    ) -> np.ndarray:
+        w, h = size
+        x, y = top_left
+        return self._pivot_fn(self._mat, w, h, *self._pivots, x, y)
+
+
+class TPerspective(TransformBase):
+    """Operação de transformação projetiva (perspectiva) por 4 cantos (tl, tr, br, bl)."""
+
+    def __init__(
+        self,
+        dst_corners: Sequence[Point2D],
+        relative: bool = True,
+    ):
+        if len(dst_corners) != 4:
+            raise ValueError("Perspective transform requires exactly 4 destination corners.")
+        self._dst_corners: tuple[Point2D, ...] = tuple(
+            (float(px), float(py)) for px, py in dst_corners
+        )
+        self._relative = relative
+
+    def matrix(
+        self, size: Size2D = (0.0, 0.0), top_left: Point2D = (0.0, 0.0)
+    ) -> np.ndarray:
+        w, h = float(size[0]), float(size[1])
+        x, y = float(top_left[0]), float(top_left[1])
+        if w <= 0.0 or h <= 0.0:
+            raise ValueError(
+                f"Perspective transform requires positive size, got ({w}, {h})."
+            )
+        src = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        if self._relative:
+            dst = [(x + rx * w, y + ry * h) for rx, ry in self._dst_corners]
+        else:
+            dst = list(self._dst_corners)
+        return mat_perspective(src, dst)
+
+
 class TTranslate(TransformBase):
     def __init__(
         self,
@@ -346,7 +463,15 @@ class Composer(ABC):
         snap = FieldSnapshotCommand.for_fields("_distortion", "_translation", "_region")
         return {
             name: Track(snap, ChainPolicy())
-            for name in ("rotate", "scale", "translate", "add_transform", "copy_from")
+            for name in (
+                "rotate",
+                "scale",
+                "skew",
+                "perspective",
+                "translate",
+                "add_transform",
+                "copy_from",
+            )
         }
 
     def __init__(self, size: Size2D):
@@ -401,6 +526,20 @@ class Composer(ABC):
     def scale(self, sx: float, sy: float, px: float = 0.5, py: float = 0.5) -> Self:
         pass
 
+    @abstractmethod
+    def skew(
+        self,
+        angle_x: float = 0.0,
+        angle_y: float = 0.0,
+        px: float = 0.5,
+        py: float = 0.5,
+    ) -> Self:
+        pass
+
+    @abstractmethod
+    def perspective(self, dst_corners: Sequence[Point2D]) -> Self:
+        pass
+
     def translate(self, x: float = 0.0, y: float = 0.0) -> Self:
         M_trans = TTranslate(x, y).matrix(self.size)
         self._translation = M_trans @ self._translation
@@ -446,9 +585,29 @@ class ComposerRel(Composer):
         self._distortion = M_scale @ self._distortion
         return self
 
+    def skew(
+        self,
+        angle_x: float = 0.0,
+        angle_y: float = 0.0,
+        pivot_x: float = 0.5,
+        pivot_y: float = 0.5,
+    ) -> ComposerRel:
+        """Aplica cisalhamento (shear) em graus com pivô relativo ao bounding box atual."""
+        top_left, size = self.__get_rect()
+        M_skew = TSkew(angle_x, angle_y, pivot_x, pivot_y).matrix(size, top_left)
+        self._distortion = M_skew @ self._distortion
+        return self
+
+    def perspective(self, dst_corners: Sequence[Point2D]) -> ComposerRel:
+        """Aplica perspectiva 4-cantos usando coordenadas relativas [0..1] (tl, tr, br, bl)."""
+        top_left, size = self.__get_rect()
+        M_persp = TPerspective(dst_corners, relative=True).matrix(size, top_left)
+        self._distortion = M_persp @ self._distortion
+        return self
+
 
 class ComposerAbs(Composer):
-    def __init__(self, size: tuple[int, int]):
+    def __init__(self, size: Size2D):
         super().__init__(size)
 
     def rotate(
@@ -474,6 +633,26 @@ class ComposerAbs(Composer):
         self._distortion = M_scale @ self._distortion
         return self
 
+    def skew(
+        self,
+        angle_x: float = 0.0,
+        angle_y: float = 0.0,
+        px: float = 0.0,
+        py: float = 0.0,
+    ) -> ComposerAbs:
+        """Aplica cisalhamento (shear) em graus com pivô absoluto em pixels."""
+        M_skew = TSkew(
+            angle_x, angle_y, px, py, pivot_fn=create_pivot_transform_abs
+        ).matrix()
+        self._distortion = M_skew @ self._distortion
+        return self
+
+    def perspective(self, dst_corners: Sequence[Point2D]) -> ComposerAbs:
+        """Aplica perspectiva 4-cantos usando coordenadas absolutas em pixels (tl, tr, br, bl)."""
+        M_persp = TPerspective(dst_corners, relative=False).matrix(self.size)
+        self._distortion = M_persp @ self._distortion
+        return self
+
 
 class Transform(ABC):
     COMPOSER_CLS: type[Composer]
@@ -493,14 +672,16 @@ class Transform(ABC):
 
     def __init__(
         self,
-        intentions: Sequence[TRotate | TScale] | None = None,
+        intentions: Sequence[TRotate | TScale | TSkew | TPerspective] | None = None,
         translate: Sequence[TTranslate] | None = None,
     ):
         intentions_seq = tuple(intentions) if intentions is not None else ()
         translate_seq = tuple(translate) if translate is not None else ()
         if self._validate_list(intentions_seq, TTranslate):
-            raise TypeError("intentions list can only contain TRotate or TScale")
-        elif self._validate_list(translate_seq, (TRotate, TScale)):
+            raise TypeError(
+                "intentions list can only contain TRotate, TScale, TSkew or TPerspective"
+            )
+        elif self._validate_list(translate_seq, (TRotate, TScale, TSkew, TPerspective)):
             raise TypeError("translate list can only contain TTranslate")
 
         self._intentions = intentions_seq
@@ -523,7 +704,9 @@ class Transform(ABC):
 
     @property
     def has_distortion(self) -> bool:
-        return self._validate_list(self._intentions, (TRotate, TScale))
+        return self._validate_list(
+            self._intentions, (TRotate, TScale, TSkew, TPerspective)
+        )
 
     @abstractmethod
     def _list_to_matrix(
@@ -565,13 +748,21 @@ class Transform(ABC):
     def scale(self, *args, **kwargs) -> Self:
         pass
 
+    @abstractmethod
+    def skew(self, *args, **kwargs) -> Self:
+        pass
+
+    @abstractmethod
+    def perspective(self, *args, **kwargs) -> Self:
+        pass
+
 
 class TransformRel(Transform):
     COMPOSER_CLS = ComposerRel
 
     def __init__(
         self,
-        intentions: Sequence[TRotate | TScale] | None = None,
+        intentions: Sequence[TRotate | TScale | TSkew | TPerspective] | None = None,
         translate: Sequence[TTranslate] | None = None,
     ):
         super().__init__(intentions, translate)
@@ -611,13 +802,29 @@ class TransformRel(Transform):
         new_intentions = self._intentions + (TScale(sx, sy, pivot_x, pivot_y),)
         return TransformRel(new_intentions, self._translate)
 
+    def skew(
+        self,
+        angle_x: float = 0.0,
+        angle_y: float = 0.0,
+        pivot_x: float = 0.5,
+        pivot_y: float = 0.5,
+    ) -> TransformRel:
+        """Adiciona intenção imutável de cisalhamento (shear) com pivô relativo."""
+        new_intentions = self._intentions + (TSkew(angle_x, angle_y, pivot_x, pivot_y),)
+        return TransformRel(new_intentions, self._translate)
+
+    def perspective(self, dst_corners: Sequence[Point2D]) -> TransformRel:
+        """Adiciona intenção imutável de perspectiva com 4 cantos relativos [0..1]."""
+        new_intentions = self._intentions + (TPerspective(dst_corners, relative=True),)
+        return TransformRel(new_intentions, self._translate)
+
 
 class TransformAbs(Transform):
     COMPOSER_CLS = ComposerAbs
 
     def __init__(
         self,
-        intentions: Sequence[TRotate | TScale] | None = None,
+        intentions: Sequence[TRotate | TScale | TSkew | TPerspective] | None = None,
         translate: Sequence[TTranslate] | None = None,
     ):
         super().__init__(intentions, translate)
@@ -655,4 +862,22 @@ class TransformAbs(Transform):
         new_intentions = self._intentions + (
             TScale(sx, sy, px, py, pivot_fn=create_pivot_transform_abs),
         )
+        return TransformAbs(new_intentions, self._translate)
+
+    def skew(
+        self,
+        angle_x: float = 0.0,
+        angle_y: float = 0.0,
+        px: float = 0.0,
+        py: float = 0.0,
+    ) -> TransformAbs:
+        """Adiciona intenção imutável de cisalhamento (shear) com pivô absoluto em pixels."""
+        new_intentions = self._intentions + (
+            TSkew(angle_x, angle_y, px, py, pivot_fn=create_pivot_transform_abs),
+        )
+        return TransformAbs(new_intentions, self._translate)
+
+    def perspective(self, dst_corners: Sequence[Point2D]) -> TransformAbs:
+        """Adiciona intenção imutável de perspectiva com 4 cantos absolutos em pixels."""
+        new_intentions = self._intentions + (TPerspective(dst_corners, relative=False),)
         return TransformAbs(new_intentions, self._translate)
