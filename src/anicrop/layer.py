@@ -52,7 +52,7 @@ class Layer(BaseLayer, AbstractLayer):
         self._id = Id()
         self._edits: EditStack = EditStack()
         self._opacity_mask: Optional[np.ndarray] = None
-        self._parent_inverse = np.identity(3, dtype=np.float32)
+        self._parent_inverse = np.identity(3, dtype=np.float64)
         self._old_matrix = np.zeros((3, 3))
         self._render_flags = RenderFlags.ALL_DIRTY
         self._warp_mode = WarpMode.AFFINE

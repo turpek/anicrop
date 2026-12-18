@@ -235,7 +235,7 @@ class CanvasFrame(BaseFrame):
 
         m_global = mat_global(base)
         if local:
-            matrix = np.identity(3, dtype=np.float32)
+            matrix = np.identity(3, dtype=np.float64)
             effective_view = self._effective_view(
                 canvas.region, view_region, base.mask, matrix
             )
