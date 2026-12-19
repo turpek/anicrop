@@ -25,6 +25,7 @@
 ### O que o projeto FAZ (Core Features):
 - **Gerenciamento Hierárquico de Camadas:** Árvore espacial utilizando o padrão *Composite* (`LayerStack`, `GroupLayer`, `Layer`, `TextLayer`, `EditLayer`).
 - **Texto Vetorial & Texto em Caminho (`TextLayer` / `EditText` / `TextPath`):** Camadas de texto paramétricas integradas ao mesmo pipeline de renderização via `AbstractLeafLayer` e `_TextRenderEdit` (sem ramificações em `render.py`), modo dual Auto-Size (`TextGeometry`) e Caixa Fixa (word-wrap/clipping), motores `PyvipsTextRenderer` (Pango/Cairo) e `OpenCVTextRenderer`, além de curvas `ArcPath`, `WavePath` e `BezierPath`.
+- **Formas Vetoriais & Gradientes (`ShapeLayer` / `EditShape` / `Gradient`):** 7 primitivas vetoriais anti-aliased (`rect`, `rounded_rect`, `circle`, `ellipse`, `polygon`, `star`, `line`) integradas ao mesmo pipeline via `AbstractLeafLayer` e `_ShapeRenderEdit` (nitidez sob zoom via `get_lod(scale)`), `Gradient` (`linear`/`radial`, `Cacheable`, multi-formato/multi-dtype), `ShapeGeometry`, `Layout`/`Content`/`LayerCache` e Undo/Redo automático.
 - **Navegação e Matrizes Relativas:** Protocolo de nós (`NodeContainerProtocol`) permitindo recomposição de coordenadas pai-filho (`parent`, `_parent_inverse`).
 - **Transformações Espaciais de Alta Precisão:** Matrizes 3x3 homogêneas em `float64` para Rotação, Escala, Cisalhamento (`skew`), Perspectiva 4-cantos (`perspective`), Translação e "Sanduíches de Pivô" sem acúmulo de erro de arredondamento (*Size Drift*).
 - **Motores Especializados no Documento:**
@@ -33,7 +34,7 @@
   - **`Combine`**: Orquestração de composição, agrupamento (`merge`), rasterização plana (`flatten`) e cozimento (`bake`, `bake_stack`).
 - **Edição Não-Destrutiva e Patches:** Fila de edições locais (`EditLayer`) preservando os pixels originais da imagem.
 - **Filtros e Efeitos Anisotrópicos:** Envelope `BoundEffect` ancorado à matriz inversa da camada, filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
-- **Estilos de Camada (`anicrop.style`):** `StrokeEffect` (SDF subpixel com `StrokePosition.OUTSIDE`/`INSIDE`/`CENTER`), `DropShadowEffect` (`offset`, `blur`, `spread`, `knockout`, `global_light`) e `OuterGlowEffect`, todos implementando `Cacheable`, com `Effect.get_padding(matrix=None)` e soma acumulada de paddings em `EffectStack`/`CacheEffect`.
+- **Estilos de Camada (`anicrop.style`):** `StrokeEffect` (SDF subpixel com `StrokePosition.OUTSIDE`/`INSIDE`/`CENTER`), `DropShadowEffect` (`offset`, `blur`, `spread`, `knockout`, `global_light`), `OuterGlowEffect` e `GradientOverlayEffect`, todos implementando `Cacheable`, com `Effect.get_padding(matrix=None)` e soma acumulada de paddings em `EffectStack`/`CacheEffect`.
 - **Seleções Puras (`Selection`):** Objeto de valor puro sobre `Image` e `Region` (`rect`, `ellipse`, `lasso`, `from_alpha`, `from_magic_wand`, `from_color_range`), álgebra booleana (`|`, `&`, `-`, `^`), `invert`, `feather`, `expand`/`contract`, `contours()`, protocolo `Cacheable` e operações multi-dtype (`extract`, `erase`, `fill`).
 - **Motor Puro de Pincel (`Brush` / `BrushStroke` / `StrokePoint`):** Pontas paramétricas analíticas (`hardness`, `roundness`, `angle`, `follow_direction`) e customizadas (`tip: Image`, importador GIMP `.gbr` v2, `to_dict`/`from_dict`), dinâmicas determinísticas (`scatter`, `size_jitter`, `angle_jitter`, `opacity_jitter`, pressão), opacidade uniforme por traço, `flow`, sessão incremental com `dirty_rect` e clipping em tempo real contra `clip_region` e `Selection` (multi-dtype `RGBA`/`BGRA`/`GRAY`).
 - **Cache Incremental & Protocolo Cacheable (`LayerCache`):** Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras ($O(1)$), particionamento declarativo de efeitos estáticos vs dinâmicos via protocolo `Cacheable` (com eliminação de `DynamicEffect` e de inspeção por bytecode `dis`) e isolamento contextual seguro por `effective_region` em patches.
@@ -79,6 +80,7 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
 
 - [docs/layer.md](docs/layer.md) — Detalhes de `BaseLayer`, `AbstractLeafLayer`, `Layer` e `EditLayer`.
 - **[docs/text.md](docs/text.md)** — Guia completo de `TextLayer`, `EditText`, `TextPath` (`ArcPath`, `WavePath`, `BezierPath`) e motores de renderização de texto.
+- **[docs/shape.md](docs/shape.md)** — Guia de formas vetoriais (`ShapeLayer`, `EditShape`) e gradientes (`Gradient`).
 - **[docs/selection.md](docs/selection.md)** — Guia do módulo puro `Selection` (formas geométricas, varinha mágica, intervalo de cor, álgebra booleana e operações sobre `Image`).
 - **[docs/brush.md](docs/brush.md)** — Guia do motor puro de pincel (`Brush`, `BrushStroke`, `StrokePoint`, dinâmicas, `.gbr` e pintura em `Image`/`Mask`).
 - **[docs/effect.md](docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
@@ -329,6 +331,10 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Padding com `matrix` e Soma Acumulada:** `Effect.get_padding(matrix=None)` com fallback `_call_effect_padding` para efeitos legados; `BoundEffect` repassa `matrix @ self.matrix`; `EffectStack.get_padding` soma paddings acumulados dos efeitos visíveis; `frame.py` e `cache.py` propagam a matriz ativa; `CacheEffect(padding_effects=...)` evita contagem em dobro quando `baked_effects` substitui efeitos estáticos.
   - **Clipping Explícito em `GroupLayer` (`clips_children`):** `GeometryStrategy.clips_children` separa grupos automáticos (`GroupGeometry`, `False` — união exata das regiões renderizáveis dos filhos sem *over-padding*) de grupos com moldura explícita (`FitGroupGeometry`, `True` — recorta efeitos dos filhos na moldura do grupo).
   - **Cores Centralizadas em `anicrop.color`:** `ColorRGBA`, `ColorLike`, `normalize_color_rgba` e `color_rgba_to_format_float` centralizados e reutilizados por `style.py`, `brush.py` e `selection.py`.
+
+- **Formas Vetoriais e Gradientes (`anicrop.gradient`, `anicrop.shape`, `anicrop.shape_layer`):**
+  - **`Gradient` (`Cacheable`):** Fábricas `linear`/`radial`, interpolação `float32`, `render(size, format, dtype)` e reuso direto em `EditShape.fill` e em `GradientOverlayEffect` (`source-atop` preservando alfa/formato/dtype).
+  - **`EditShape` (`Cacheable`) & `ShapeLayer(AbstractLeafLayer)`:** 7 primitivas (`rect`, `rounded_rect`, `circle`, `ellipse`, `polygon`, `star`, `line`) com SDF analítico (`rect`/`rounded_rect`/`ellipse`/`line`) e superamostragem 2× AA (`polygon`/`star`), plugadas no pipeline via `_ShapeRenderEdit` (cache LRU + `get_lod(scale)` sem alterações em `render.py` ou `cache.py`), `ShapeGeometry`, `ShapeLayoutStrategy`, `ShapeContentStrategy`, `Document.add_shape`, `clone_shape_layer`/`clone_node`, `rasterize()` e Undo/Redo (`EditShape` e `Gradient` registrados em `ProxyRegistry`).
 
 
 

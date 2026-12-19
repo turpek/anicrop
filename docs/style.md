@@ -5,8 +5,9 @@ O módulo `anicrop.style` implementa efeitos de estilo não-destrutivos baseados
 - **`StrokeEffect`** (`StrokePosition.OUTSIDE`, `INSIDE`, `CENTER`)
 - **`DropShadowEffect`** (`offset`, `blur`, `spread`, `knockout`, `global_light`)
 - **`OuterGlowEffect`** (`blur`, `spread`, `knockout`)
+- **`GradientOverlayEffect`** (`gradient`, `opacity`)
 
-Por serem `Effect`s puros, funcionam de forma idêntica em **`Layer`**, **`TextLayer`** e **`GroupLayer`** — sem nenhuma ramificação em `render.py`.
+Por serem `Effect`s puros, funcionam de forma idêntica em **`Layer`**, **`TextLayer`**, **`ShapeLayer`** e **`GroupLayer`** — sem nenhuma ramificação em `render.py`.
 
 ---
 
@@ -108,7 +109,20 @@ O padding é simétrico nos eixos X/Y (`spread_pad + 3 * blur`), escalando autom
 
 ---
 
-## 5. Empilhamento de Estilos e `BoundEffect`
+## 5. `GradientOverlayEffect` — Sobreposição de Gradiente
+
+Aplica um `Gradient` (`linear` ou `radial`) em *source-atop* preservando o canal alfa, o formato e o dtype da camada (`padding = (0, 0, 0, 0)`):
+
+```python
+from anicrop import Gradient, GradientOverlayEffect
+
+grad = Gradient.linear([(0.0, (0, 220, 255)), (1.0, (140, 80, 255))], angle=45.0)
+layer.effects.add(GradientOverlayEffect(grad, opacity=1.0))
+```
+
+---
+
+## 6. Empilhamento de Estilos e `BoundEffect`
 
 ```python
 from anicrop import BoundEffect, DropShadowEffect, StrokeEffect, StrokePosition
@@ -123,8 +137,9 @@ layer.effects.add(BoundEffect.from_layer(layer, StrokeEffect(width=4.0, color=(0
 
 ---
 
-## 6. Referências Relacionadas
+## 7. Referências Relacionadas
 
+- [Guia de Formas Vetoriais e Gradientes](shape.md)
 - [Guia do Sistema de Efeitos e Filtros](effect.md)
 - [Guia de Texto Vetorial (`TextLayer` / `EditText` / `TextPath`)](text.md)
 - [Guia de Cache Incremental (`LayerCache`)](cache.md)
