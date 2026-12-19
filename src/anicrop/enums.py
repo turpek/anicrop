@@ -11,6 +11,16 @@ class BlendMode(Enum):
     NORMAL = "normal"
     NORMAL_LINEAR = "normal_linear"
     MULTIPLY = "multiply"
+    SCREEN = "screen"
+    OVERLAY = "overlay"
+    SOFT_LIGHT = "soft_light"
+    HARD_LIGHT = "hard_light"
+    DARKEN = "darken"
+    LIGHTEN = "lighten"
+    COLOR_DODGE = "color_dodge"
+    COLOR_BURN = "color_burn"
+    DIFFERENCE = "difference"
+    ADD = "add"
     HARD_MASKING = "hard_masking"
     SOLID_FILL = "solid_fill"
     CLIP = "clip"
@@ -18,14 +28,7 @@ class BlendMode(Enum):
     @property
     def default_name(self) -> str:
         """Retorna o nome padrao de edicao associado ao modo de mesclagem."""
-        return {
-            BlendMode.NORMAL: "EditLayer",
-            BlendMode.NORMAL_LINEAR: "EditLayer",
-            BlendMode.MULTIPLY: "EditLayer",
-            BlendMode.HARD_MASKING: "EditLayer",
-            BlendMode.SOLID_FILL: "EditLayer",
-            BlendMode.CLIP: "Crop",
-        }[self]
+        return {BlendMode.CLIP: "Crop"}.get(self, "EditLayer")
 
 
 class BlurMode(StrEnum):
