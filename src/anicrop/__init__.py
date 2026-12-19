@@ -16,6 +16,7 @@ from .interfaces.cache import Cacheable
 from .layer import Layer
 from .render import CanvasRender, ViewportRender, transform_image
 from .scratch import ScratchBuffer
+from .selection import Selection
 from .spatial import Point, Region, Span
 from .stack import NamedStack
 from .text import EditText
@@ -65,6 +66,7 @@ __all__ = [
     "NamedStack",
     "GroupLayer",
     "ScratchBuffer",
+    "Selection",
     "Image",
     "Viewer",
     "BaseFrame",
