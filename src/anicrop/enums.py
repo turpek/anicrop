@@ -73,6 +73,13 @@ class ShapeKind(StrEnum):
     LINE = "line"
 
 
+class PaintTarget(StrEnum):
+    """Destino de pintura de uma PaintSession (pixels da camada ou máscara)."""
+
+    LAYER = "layer"
+    MASK = "mask"
+
+
 class InterpMode(Enum):
     """Opções de interpolação do OpenCV para o motor de renderização."""
 
