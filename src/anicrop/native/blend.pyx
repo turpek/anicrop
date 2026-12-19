@@ -6,7 +6,7 @@
 
 from libc.stdint cimport uint8_t, uint16_t, uint32_t, uint64_t
 from libc.stdlib cimport free, malloc
-from libc.math cimport powf, roundf
+from libc.math cimport fabsf, powf, roundf, sqrtf
 from libc.string cimport memcpy, memset
 from cython.parallel cimport prange
 
@@ -1014,6 +1014,422 @@ def blend_multiply(
             _blend_multiply_u16(base, edit, opacity)
         elif pixel_t is float:
             _blend_multiply_f32(base, edit, opacity)
+
+
+# =========================================================================
+# Modos de Mesclagem Separáveis W3C (Cython + OpenMP + Fused Types)
+# =========================================================================
+
+cdef enum:
+    _SEP_SCREEN = 0
+    _SEP_OVERLAY = 1
+    _SEP_SOFT_LIGHT = 2
+    _SEP_HARD_LIGHT = 3
+    _SEP_DARKEN = 4
+    _SEP_LIGHTEN = 5
+    _SEP_COLOR_DODGE = 6
+    _SEP_COLOR_BURN = 7
+    _SEP_DIFFERENCE = 8
+    _SEP_ADD = 9
+
+
+cdef inline float _clamp01(float v) noexcept nogil:
+    if v < <float>0.0:
+        return <float>0.0
+    if v > <float>1.0:
+        return <float>1.0
+    return v
+
+
+cdef inline float _apply_sep_mode(int mode_id, float b, float s) noexcept nogil:
+    cdef float d, denom, res
+    if mode_id == _SEP_SCREEN:
+        return <float>1.0 - (<float>1.0 - b) * (<float>1.0 - s)
+    elif mode_id == _SEP_OVERLAY:
+        if b <= <float>0.5:
+            return <float>2.0 * b * s
+        return <float>1.0 - <float>2.0 * (<float>1.0 - b) * (<float>1.0 - s)
+    elif mode_id == _SEP_SOFT_LIGHT:
+        if s <= <float>0.5:
+            return b - (<float>1.0 - <float>2.0 * s) * b * (<float>1.0 - b)
+        if b <= <float>0.25:
+            d = ((<float>16.0 * b - <float>12.0) * b + <float>4.0) * b
+        else:
+            d = sqrtf(b)
+        return b + (<float>2.0 * s - <float>1.0) * (d - b)
+    elif mode_id == _SEP_HARD_LIGHT:
+        if s <= <float>0.5:
+            return <float>2.0 * b * s
+        return <float>1.0 - <float>2.0 * (<float>1.0 - b) * (<float>1.0 - s)
+    elif mode_id == _SEP_DARKEN:
+        return b if b < s else s
+    elif mode_id == _SEP_LIGHTEN:
+        return b if b > s else s
+    elif mode_id == _SEP_COLOR_DODGE:
+        if b <= <float>0.0:
+            return <float>0.0
+        if s >= <float>1.0:
+            return <float>1.0
+        denom = <float>1.0 - s
+        if denom < <float>1e-7:
+            denom = <float>1e-7
+        res = b / denom
+        return <float>1.0 if res > <float>1.0 else res
+    elif mode_id == _SEP_COLOR_BURN:
+        if b >= <float>1.0:
+            return <float>1.0
+        if s <= <float>0.0:
+            return <float>0.0
+        denom = s if s > <float>1e-7 else <float>1e-7
+        res = (<float>1.0 - b) / denom
+        return <float>0.0 if res >= <float>1.0 else <float>1.0 - res
+    elif mode_id == _SEP_DIFFERENCE:
+        return fabsf(b - s)
+    elif mode_id == _SEP_ADD:
+        res = b + s
+        return <float>1.0 if res > <float>1.0 else res
+    return s
+
+
+cdef void _blend_separable_u8(
+    uint8_t[:, :, :] base,
+    uint8_t[:, :, :] edit,
+    int mode_id,
+    float opacity,
+) noexcept nogil:
+    cdef int h = min(base.shape[0], edit.shape[0])
+    cdef int w = min(base.shape[1], edit.shape[1])
+    cdef int b_ch = base.shape[2]
+    cdef int e_ch = edit.shape[2]
+
+    cdef bint b_has_alpha = (b_ch == 2 or b_ch == 4)
+    cdef bint e_has_alpha = (e_ch == 2 or e_ch == 4)
+    cdef int b_colors = 1 if (b_ch == 1 or b_ch == 2) else 3
+    cdef int e_colors = 1 if (e_ch == 1 or e_ch == 2) else 3
+
+    cdef float inv_255 = <float>1.0 / <float>255.0
+    cdef int y, x, b_idx, e_idx
+    cdef uint8_t* b_row
+    cdef const uint8_t* e_row
+    cdef float ae_raw, ae, inv_ae, ab, inv_ab, out_a, inv_out_a
+    cdef float w_b, w_e, w_m
+    cdef float er, eg, eb, br, bg, bb, mr, mg, mb
+
+    for y in prange(h, schedule='static'):
+        b_row = &base[y, 0, 0]
+        e_row = &edit[y, 0, 0]
+        for x in range(w):
+            b_idx = x * b_ch
+            e_idx = x * e_ch
+
+            if e_has_alpha:
+                ae_raw = <float>e_row[e_idx + e_ch - 1]
+                if ae_raw <= <float>0.0:
+                    continue
+                ae = (ae_raw * inv_255) * opacity
+            else:
+                ae = opacity
+            if ae <= <float>0.0:
+                continue
+
+            if e_colors == 3:
+                er = <float>e_row[e_idx + 0] * inv_255
+                eg = <float>e_row[e_idx + 1] * inv_255
+                eb = <float>e_row[e_idx + 2] * inv_255
+                if b_colors == 1:
+                    er = <float>0.299 * er + <float>0.587 * eg + <float>0.114 * eb
+                    eg = er
+                    eb = er
+            else:
+                er = <float>e_row[e_idx + 0] * inv_255
+                eg = er
+                eb = er
+
+            inv_ae = <float>1.0 - ae
+            if b_has_alpha:
+                ab = <float>b_row[b_idx + b_ch - 1] * inv_255
+                inv_ab = <float>1.0 - ab
+                out_a = _clamp01(ae + ab * inv_ae)
+                if out_a <= <float>1e-7:
+                    b_row[b_idx + 0] = 0
+                    if b_colors == 3:
+                        b_row[b_idx + 1] = 0
+                        b_row[b_idx + 2] = 0
+                    b_row[b_idx + b_ch - 1] = 0
+                    continue
+                inv_out_a = <float>1.0 / out_a
+                w_b = inv_ae * ab * inv_out_a
+                w_e = inv_ab * ae * inv_out_a
+                w_m = ae * ab * inv_out_a
+
+                if b_colors == 3:
+                    br = <float>b_row[b_idx + 0] * inv_255
+                    bg = <float>b_row[b_idx + 1] * inv_255
+                    bb = <float>b_row[b_idx + 2] * inv_255
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    mg = _clamp01(_apply_sep_mode(mode_id, bg, eg))
+                    mb = _clamp01(_apply_sep_mode(mode_id, bb, eb))
+                    b_row[b_idx + 0] = clamp_f_u8((w_b * br + w_e * er + w_m * mr) * <float>255.0)
+                    b_row[b_idx + 1] = clamp_f_u8((w_b * bg + w_e * eg + w_m * mg) * <float>255.0)
+                    b_row[b_idx + 2] = clamp_f_u8((w_b * bb + w_e * eb + w_m * mb) * <float>255.0)
+                else:
+                    br = <float>b_row[b_idx + 0] * inv_255
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    b_row[b_idx + 0] = clamp_f_u8((w_b * br + w_e * er + w_m * mr) * <float>255.0)
+
+                b_row[b_idx + b_ch - 1] = clamp_f_u8(out_a * <float>255.0)
+            else:
+                if b_colors == 3:
+                    br = <float>b_row[b_idx + 0] * inv_255
+                    bg = <float>b_row[b_idx + 1] * inv_255
+                    bb = <float>b_row[b_idx + 2] * inv_255
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    mg = _clamp01(_apply_sep_mode(mode_id, bg, eg))
+                    mb = _clamp01(_apply_sep_mode(mode_id, bb, eb))
+                    b_row[b_idx + 0] = clamp_f_u8((inv_ae * br + ae * mr) * <float>255.0)
+                    b_row[b_idx + 1] = clamp_f_u8((inv_ae * bg + ae * mg) * <float>255.0)
+                    b_row[b_idx + 2] = clamp_f_u8((inv_ae * bb + ae * mb) * <float>255.0)
+                else:
+                    br = <float>b_row[b_idx + 0] * inv_255
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    b_row[b_idx + 0] = clamp_f_u8((inv_ae * br + ae * mr) * <float>255.0)
+
+
+cdef void _blend_separable_u16(
+    uint16_t[:, :, :] base,
+    uint16_t[:, :, :] edit,
+    int mode_id,
+    float opacity,
+) noexcept nogil:
+    cdef int h = min(base.shape[0], edit.shape[0])
+    cdef int w = min(base.shape[1], edit.shape[1])
+    cdef int b_ch = base.shape[2]
+    cdef int e_ch = edit.shape[2]
+
+    cdef bint b_has_alpha = (b_ch == 2 or b_ch == 4)
+    cdef bint e_has_alpha = (e_ch == 2 or e_ch == 4)
+    cdef int b_colors = 1 if (b_ch == 1 or b_ch == 2) else 3
+    cdef int e_colors = 1 if (e_ch == 1 or e_ch == 2) else 3
+
+    cdef float inv_65535 = <float>1.0 / <float>65535.0
+    cdef int y, x, b_idx, e_idx
+    cdef uint16_t* b_row
+    cdef const uint16_t* e_row
+    cdef float ae_raw, ae, inv_ae, ab, inv_ab, out_a, inv_out_a
+    cdef float w_b, w_e, w_m
+    cdef float er, eg, eb, br, bg, bb, mr, mg, mb
+
+    for y in prange(h, schedule='static'):
+        b_row = &base[y, 0, 0]
+        e_row = &edit[y, 0, 0]
+        for x in range(w):
+            b_idx = x * b_ch
+            e_idx = x * e_ch
+
+            if e_has_alpha:
+                ae_raw = <float>e_row[e_idx + e_ch - 1]
+                if ae_raw <= <float>0.0:
+                    continue
+                ae = (ae_raw * inv_65535) * opacity
+            else:
+                ae = opacity
+            if ae <= <float>0.0:
+                continue
+
+            if e_colors == 3:
+                er = <float>e_row[e_idx + 0] * inv_65535
+                eg = <float>e_row[e_idx + 1] * inv_65535
+                eb = <float>e_row[e_idx + 2] * inv_65535
+                if b_colors == 1:
+                    er = <float>0.299 * er + <float>0.587 * eg + <float>0.114 * eb
+                    eg = er
+                    eb = er
+            else:
+                er = <float>e_row[e_idx + 0] * inv_65535
+                eg = er
+                eb = er
+
+            inv_ae = <float>1.0 - ae
+            if b_has_alpha:
+                ab = <float>b_row[b_idx + b_ch - 1] * inv_65535
+                inv_ab = <float>1.0 - ab
+                out_a = _clamp01(ae + ab * inv_ae)
+                if out_a <= <float>1e-7:
+                    b_row[b_idx + 0] = 0
+                    if b_colors == 3:
+                        b_row[b_idx + 1] = 0
+                        b_row[b_idx + 2] = 0
+                    b_row[b_idx + b_ch - 1] = 0
+                    continue
+                inv_out_a = <float>1.0 / out_a
+                w_b = inv_ae * ab * inv_out_a
+                w_e = inv_ab * ae * inv_out_a
+                w_m = ae * ab * inv_out_a
+
+                if b_colors == 3:
+                    br = <float>b_row[b_idx + 0] * inv_65535
+                    bg = <float>b_row[b_idx + 1] * inv_65535
+                    bb = <float>b_row[b_idx + 2] * inv_65535
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    mg = _clamp01(_apply_sep_mode(mode_id, bg, eg))
+                    mb = _clamp01(_apply_sep_mode(mode_id, bb, eb))
+                    b_row[b_idx + 0] = clamp_f_u16((w_b * br + w_e * er + w_m * mr) * <float>65535.0)
+                    b_row[b_idx + 1] = clamp_f_u16((w_b * bg + w_e * eg + w_m * mg) * <float>65535.0)
+                    b_row[b_idx + 2] = clamp_f_u16((w_b * bb + w_e * eb + w_m * mb) * <float>65535.0)
+                else:
+                    br = <float>b_row[b_idx + 0] * inv_65535
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    b_row[b_idx + 0] = clamp_f_u16((w_b * br + w_e * er + w_m * mr) * <float>65535.0)
+
+                b_row[b_idx + b_ch - 1] = clamp_f_u16(out_a * <float>65535.0)
+            else:
+                if b_colors == 3:
+                    br = <float>b_row[b_idx + 0] * inv_65535
+                    bg = <float>b_row[b_idx + 1] * inv_65535
+                    bb = <float>b_row[b_idx + 2] * inv_65535
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    mg = _clamp01(_apply_sep_mode(mode_id, bg, eg))
+                    mb = _clamp01(_apply_sep_mode(mode_id, bb, eb))
+                    b_row[b_idx + 0] = clamp_f_u16((inv_ae * br + ae * mr) * <float>65535.0)
+                    b_row[b_idx + 1] = clamp_f_u16((inv_ae * bg + ae * mg) * <float>65535.0)
+                    b_row[b_idx + 2] = clamp_f_u16((inv_ae * bb + ae * mb) * <float>65535.0)
+                else:
+                    br = <float>b_row[b_idx + 0] * inv_65535
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    b_row[b_idx + 0] = clamp_f_u16((inv_ae * br + ae * mr) * <float>65535.0)
+
+
+cdef void _blend_separable_f32(
+    float[:, :, :] base,
+    float[:, :, :] edit,
+    int mode_id,
+    float opacity,
+) noexcept nogil:
+    cdef int h = min(base.shape[0], edit.shape[0])
+    cdef int w = min(base.shape[1], edit.shape[1])
+    cdef int b_ch = base.shape[2]
+    cdef int e_ch = edit.shape[2]
+
+    cdef bint b_has_alpha = (b_ch == 2 or b_ch == 4)
+    cdef bint e_has_alpha = (e_ch == 2 or e_ch == 4)
+    cdef int b_colors = 1 if (b_ch == 1 or b_ch == 2) else 3
+    cdef int e_colors = 1 if (e_ch == 1 or e_ch == 2) else 3
+
+    cdef int y, x, b_idx, e_idx
+    cdef float* b_row
+    cdef const float* e_row
+    cdef float ae_raw, ae, inv_ae, ab, inv_ab, out_a, inv_out_a
+    cdef float w_b, w_e, w_m
+    cdef float er, eg, eb, br, bg, bb, mr, mg, mb
+
+    for y in prange(h, schedule='static'):
+        b_row = &base[y, 0, 0]
+        e_row = &edit[y, 0, 0]
+        for x in range(w):
+            b_idx = x * b_ch
+            e_idx = x * e_ch
+
+            if e_has_alpha:
+                ae_raw = e_row[e_idx + e_ch - 1]
+                if ae_raw <= <float>0.0:
+                    continue
+                ae = _clamp01(ae_raw) * opacity
+            else:
+                ae = opacity
+            if ae <= <float>0.0:
+                continue
+
+            if e_colors == 3:
+                er = _clamp01(e_row[e_idx + 0])
+                eg = _clamp01(e_row[e_idx + 1])
+                eb = _clamp01(e_row[e_idx + 2])
+                if b_colors == 1:
+                    er = <float>0.299 * er + <float>0.587 * eg + <float>0.114 * eb
+                    eg = er
+                    eb = er
+            else:
+                er = _clamp01(e_row[e_idx + 0])
+                eg = er
+                eb = er
+
+            inv_ae = <float>1.0 - ae
+            if b_has_alpha:
+                ab = _clamp01(b_row[b_idx + b_ch - 1])
+                inv_ab = <float>1.0 - ab
+                out_a = _clamp01(ae + ab * inv_ae)
+                if out_a <= <float>1e-7:
+                    b_row[b_idx + 0] = <float>0.0
+                    if b_colors == 3:
+                        b_row[b_idx + 1] = <float>0.0
+                        b_row[b_idx + 2] = <float>0.0
+                    b_row[b_idx + b_ch - 1] = <float>0.0
+                    continue
+                inv_out_a = <float>1.0 / out_a
+                w_b = inv_ae * ab * inv_out_a
+                w_e = inv_ab * ae * inv_out_a
+                w_m = ae * ab * inv_out_a
+
+                if b_colors == 3:
+                    br = _clamp01(b_row[b_idx + 0])
+                    bg = _clamp01(b_row[b_idx + 1])
+                    bb = _clamp01(b_row[b_idx + 2])
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    mg = _clamp01(_apply_sep_mode(mode_id, bg, eg))
+                    mb = _clamp01(_apply_sep_mode(mode_id, bb, eb))
+                    b_row[b_idx + 0] = _clamp01(w_b * br + w_e * er + w_m * mr)
+                    b_row[b_idx + 1] = _clamp01(w_b * bg + w_e * eg + w_m * mg)
+                    b_row[b_idx + 2] = _clamp01(w_b * bb + w_e * eb + w_m * mb)
+                else:
+                    br = _clamp01(b_row[b_idx + 0])
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    b_row[b_idx + 0] = _clamp01(w_b * br + w_e * er + w_m * mr)
+
+                b_row[b_idx + b_ch - 1] = out_a
+            else:
+                if b_colors == 3:
+                    br = _clamp01(b_row[b_idx + 0])
+                    bg = _clamp01(b_row[b_idx + 1])
+                    bb = _clamp01(b_row[b_idx + 2])
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    mg = _clamp01(_apply_sep_mode(mode_id, bg, eg))
+                    mb = _clamp01(_apply_sep_mode(mode_id, bb, eb))
+                    b_row[b_idx + 0] = _clamp01(inv_ae * br + ae * mr)
+                    b_row[b_idx + 1] = _clamp01(inv_ae * bg + ae * mg)
+                    b_row[b_idx + 2] = _clamp01(inv_ae * bb + ae * mb)
+                else:
+                    br = _clamp01(b_row[b_idx + 0])
+                    mr = _clamp01(_apply_sep_mode(mode_id, br, er))
+                    b_row[b_idx + 0] = _clamp01(inv_ae * br + ae * mr)
+
+
+def blend_separable(
+    pixel_t[:, :, :] base,
+    pixel_t[:, :, :] edit,
+    int mode_id,
+    float opacity = 1.0,
+):
+    """Implementação unificada em Cython para modos separáveis W3C com Fused Types e OpenMP."""
+    if mode_id < 0 or mode_id > 9:
+        raise ValueError(f"mode_id inválido para blend_separable: {mode_id} (esperado 0..9).")
+    if opacity <= 0.0:
+        return
+    if base.shape[0] <= 0 or base.shape[1] <= 0 or edit.shape[0] <= 0 or edit.shape[1] <= 0:
+        return
+
+    _validate_row_contiguous_3d(
+        base.shape[1], base.shape[2], base.strides[1], base.strides[2], sizeof(pixel_t)
+    )
+    _validate_row_contiguous_3d(
+        edit.shape[1], edit.shape[2], edit.strides[1], edit.strides[2], sizeof(pixel_t)
+    )
+
+    with nogil:
+        if pixel_t is uint8_t:
+            _blend_separable_u8(base, edit, mode_id, opacity)
+        elif pixel_t is uint16_t:
+            _blend_separable_u16(base, edit, mode_id, opacity)
+        elif pixel_t is float:
+            _blend_separable_f32(base, edit, mode_id, opacity)
 
 
 cdef void _blend_normal_prgba_u8(
