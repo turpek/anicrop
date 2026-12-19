@@ -33,6 +33,7 @@
   - **`Combine`**: Orquestração de composição, agrupamento (`merge`), rasterização plana (`flatten`) e cozimento (`bake`, `bake_stack`).
 - **Edição Não-Destrutiva e Patches:** Fila de edições locais (`EditLayer`) preservando os pixels originais da imagem.
 - **Filtros e Efeitos Anisotrópicos:** Envelope `BoundEffect` ancorado à matriz inversa da camada, filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
+- **Estilos de Camada (`anicrop.style`):** `StrokeEffect` (SDF subpixel com `StrokePosition.OUTSIDE`/`INSIDE`/`CENTER`), `DropShadowEffect` (`offset`, `blur`, `spread`, `knockout`, `global_light`) e `OuterGlowEffect`, todos implementando `Cacheable`, com `Effect.get_padding(matrix=None)` e soma acumulada de paddings em `EffectStack`/`CacheEffect`.
 - **Seleções Puras (`Selection`):** Objeto de valor puro sobre `Image` e `Region` (`rect`, `ellipse`, `lasso`, `from_alpha`, `from_magic_wand`, `from_color_range`), álgebra booleana (`|`, `&`, `-`, `^`), `invert`, `feather`, `expand`/`contract`, `contours()`, protocolo `Cacheable` e operações multi-dtype (`extract`, `erase`, `fill`).
 - **Motor Puro de Pincel (`Brush` / `BrushStroke` / `StrokePoint`):** Pontas paramétricas analíticas (`hardness`, `roundness`, `angle`, `follow_direction`) e customizadas (`tip: Image`, importador GIMP `.gbr` v2, `to_dict`/`from_dict`), dinâmicas determinísticas (`scatter`, `size_jitter`, `angle_jitter`, `opacity_jitter`, pressão), opacidade uniforme por traço, `flow`, sessão incremental com `dirty_rect` e clipping em tempo real contra `clip_region` e `Selection` (multi-dtype `RGBA`/`BGRA`/`GRAY`).
 - **Cache Incremental & Protocolo Cacheable (`LayerCache`):** Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras ($O(1)$), particionamento declarativo de efeitos estáticos vs dinâmicos via protocolo `Cacheable` (com eliminação de `DynamicEffect` e de inspeção por bytecode `dis`) e isolamento contextual seguro por `effective_region` em patches.
@@ -44,7 +45,6 @@
 ### Escopo Futuro (Roadmap):
 - **Tiled Warping & Renderização por Mosaico (Tarefas 4, 6, 10):** Renderização de transformações afins fragmentadas em tiles/blocos para telas ou exportações ultra-gigantes com pegada de memória fixa e estrita.
 - **Multi-Band Blending (Tarefa 25):** Fusão piramidal multi-frequência (Laplacian/Gaussian pyramid) para stitching contínuo sem costuras perceptíveis de transição ou iluminação.
-- **Borda Dinâmica e Contornos em Camadas (Tarefa 27):** Geração algorítmica de bordas internas/externas com chanfro, raio e antialiasing em tempo de renderização.
 
 ### O que o projeto NÃO faz:
 - Não provê Interface Gráfica (GUI) nativa ou Linha de Comando (CLI).
@@ -82,6 +82,7 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
 - **[docs/selection.md](docs/selection.md)** — Guia do módulo puro `Selection` (formas geométricas, varinha mágica, intervalo de cor, álgebra booleana e operações sobre `Image`).
 - **[docs/brush.md](docs/brush.md)** — Guia do motor puro de pincel (`Brush`, `BrushStroke`, `StrokePoint`, dinâmicas, `.gbr` e pintura em `Image`/`Mask`).
 - **[docs/effect.md](docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
+- **[docs/style.md](docs/style.md)** — Guia de estilos de camada (`StrokeEffect`, `DropShadowEffect`, `OuterGlowEffect` e `StrokePosition`).
 - **[docs/spatial.md](docs/spatial.md)** — Operações de geometria 2D e uso da classe `Region`.
 - **[docs/container.md](docs/container.md)** — Estrutura de `LayerStack`, `GroupLayer` e `NodeContainerProtocol`.
 - [docs/transform.md](docs/transform.md) — Matrizes 3x3, `Composer` mutável e intenções `Transform`.
@@ -322,6 +323,11 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Desacoplamento Total:** Opera estritamente sobre `Image`, `Region` e `Selection` (sem dependência de `Layer`, `Document`, `Container` ou `render.py`), implementando `Cacheable`.
   - **Ponta, Dinâmicas e Importação:** Elipse analítica rotacionável (`hardness`, `roundness`, `angle`, `follow_direction`) com cache LRU, ponta customizada via `tip: Image`, dinâmicas determinísticas via `seed` (`scatter`, `size_jitter`, `angle_jitter`, `opacity_jitter`, pressão), importador puro GIMP Brush v2 (`Brush.from_gbr`) e serialização JSON (`to_dict`/`from_dict`).
   - **Sessão Incremental & Clipping A → B → C:** `BrushStroke` (`begin`/`move`/`preview_image`/`end`) com `dirty_rect`, *residual spacing*, opacidade uniforme por traço (`max` quando `flow=1.0`, acúmulo *airbrush* quando `flow<1.0`), culling/clipping em tempo real contra `clip_region ∩ selection.region` e `paint_into` compatível com `RGBA`/`BGRA` e máscaras `GRAY` multi-dtype.
+
+- **Estilos de Camada (`anicrop.style`) & Padding Escalável por Matriz:**
+  - **Efeitos `Cacheable` Puros:** `StrokeEffect` (SDF subpixel via `cv2.distanceTransform` `DIST_L2`/`DIST_MASK_PRECISE` em `StrokePosition.OUTSIDE`/`INSIDE`/`CENTER`, inclusive em `RGB` opaco), `DropShadowEffect` (`offset`, `blur`, `spread` SDF, `knockout`, `global_light=True/False` e arredondamento de 6 casas decimais antes de `ceil` para evitar 1px fantasma em rotações de 90°) e `OuterGlowEffect` (halo simétrico no mesmo pipeline). Zero ramificação em `render.py` (`Layer`, `TextLayer`, `GroupLayer`, `LayerCache` e Undo/Redo reativo nativos).
+  - **Padding com `matrix` e Soma Acumulada:** `Effect.get_padding(matrix=None)` com fallback `_call_effect_padding` para efeitos legados; `BoundEffect` repassa `matrix @ self.matrix`; `EffectStack.get_padding` soma paddings acumulados dos efeitos visíveis; `frame.py` e `cache.py` propagam a matriz ativa; `CacheEffect(padding_effects=...)` evita contagem em dobro quando `baked_effects` substitui efeitos estáticos.
+  - **Cores Centralizadas em `anicrop.color`:** `ColorRGBA`, `ColorLike`, `normalize_color_rgba` e `color_rgba_to_format_float` centralizados e reutilizados por `style.py`, `brush.py` e `selection.py`.
 
 
 

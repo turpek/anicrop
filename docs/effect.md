@@ -56,11 +56,13 @@ class Effect(ABC):
         self.name = name
 
     @abstractmethod
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         """Retorna a margem extra (top, right, bottom, left) em pixels.
-        
-        Necessária para efeitos que expandem além da borda original da camada
-        (como sombras projetadas, brilho externo ou desfoque gaussiano).
+
+        Quando `matrix` é informada, permite escalar/rotacionar a margem
+        para efeitos que acompanham a transformação ou o zoom da Viewport.
         """
         pass
 
@@ -165,7 +167,8 @@ named_effect = layer.effects["MainBlur"]
 layer.effects.swap(0, 1)          # Troca posições por índice ou instância (sem aceitar str)
 layer.effects.move(blur, 0)       # Move o efeito para a posição desejada
 
-# 6. Consulta o padding total agregado dos efeitos visíveis:
+# 6. Consulta o padding total acumulado (soma) dos efeitos visíveis:
+#    (aceita matrix opcional; efeitos legados sem esse parâmetro continuam suportados)
 top, right, bottom, left = layer.effects.get_padding()
 
 # 7. Remoção e limpeza:
@@ -210,7 +213,9 @@ class BrightnessContrastEffect(Effect):
         self.brightness = brightness  # Deslocamento [-255, 255]
         self.contrast = contrast      # Multiplicador [0.0, ...]
 
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         # Este efeito não expande a geometria dos pixels
         return (0, 0, 0, 0)
 
@@ -254,3 +259,9 @@ Durante o `CanvasRender` ou `ViewportRender`:
    - Itera pelos efeitos ativos (`effect.visible is True`) chamando `effect.apply(image, frame.matrix)`.
    - Se houver máscara ativa (`base.mask.visible is True`), rasteriza e modula o canal de opacidade da camada com `base.mask.apply_modulation`.
 4. O resultado pós-processado é então mesclado no buffer de destino com a opacidade e modo de mesclagem (`blend_mode`) da camada.
+
+---
+
+## 8. Estilos de Camada Prontos
+
+Para contornos vetoriais anti-aliased por SDF (`StrokeEffect`), sombras projetadas (`DropShadowEffect`) e brilho externo (`OuterGlowEffect`), consulte o [Guia de Estilos de Camada](style.md).
