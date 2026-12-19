@@ -1,5 +1,16 @@
 from importlib.metadata import PackageNotFoundError, version
 
+from .adjustment import (
+    BrightnessContrastEffect,
+    ColorBalanceEffect,
+    CurvesEffect,
+    ExposureEffect,
+    HueSaturationEffect,
+    InvertEffect,
+    LevelsEffect,
+    SharpenEffect,
+    ThresholdEffect,
+)
 from .blend import _HAS_CY_BLEND
 from .brush import Brush, BrushStroke, StrokePoint
 from .cache import LayerCache
@@ -72,6 +83,15 @@ __all__ = [
     "DropShadowEffect",
     "OuterGlowEffect",
     "GradientOverlayEffect",
+    "BrightnessContrastEffect",
+    "ExposureEffect",
+    "HueSaturationEffect",
+    "LevelsEffect",
+    "CurvesEffect",
+    "ColorBalanceEffect",
+    "SharpenEffect",
+    "InvertEffect",
+    "ThresholdEffect",
     "EditText",
     "TextPath",
     "ArcPath",

@@ -9,10 +9,10 @@ import numpy as np
 from anicrop.color import (
     ColorLike,
     ColorRGBA,
-    cast_to_dtype,
     color_rgba_to_format_float,
-    dtype_max_value,
     normalize_color_rgba,
+    pack_channels_float,
+    unpack_channels_float,
 )
 from anicrop.effect import Effect
 from anicrop.enums import ImageFormat, StrokePosition
@@ -72,25 +72,7 @@ def _resolve_shadow_offset(
 
 def _unpack_image(image: Image) -> tuple[np.ndarray, np.ndarray]:
     """Extrai cor em straight alpha float32 [0, 1] e canal alfa 2D float32 [0, 1]."""
-    data = image[...]
-    max_val = dtype_max_value(data.dtype)
-    data_f = data.astype(np.float32) / max_val
-    h, w = data_f.shape[:2]
-
-    if image.format.has_alpha:
-        color = data_f[..., :-1]
-        alpha = np.clip(data_f[..., -1], 0.0, 1.0)
-        if image.format.is_premultiplied:
-            safe_a = np.where(alpha[..., None] > 1e-7, alpha[..., None], 1.0)
-            color = np.where(alpha[..., None] > 1e-7, color / safe_a, 0.0)
-        return np.clip(color, 0.0, 1.0), alpha
-
-    if image.format == ImageFormat.RGBX:
-        color = data_f[..., :3]
-    else:
-        color = data_f
-    alpha = np.ones((h, w), dtype=np.float32)
-    return np.clip(color, 0.0, 1.0), alpha
+    return unpack_channels_float(image[...], image.format)
 
 
 def _pack_image(
@@ -100,25 +82,7 @@ def _pack_image(
     dtype: np.dtype,
 ) -> Image:
     """Empacota cor straight alpha [0, 1] e alfa [0, 1] no formato e dtype desejados."""
-    max_val = dtype_max_value(dtype)
-    alpha_c = np.clip(alpha_f32, 0.0, 1.0)
-    color_c = np.clip(color_straight_f32, 0.0, 1.0)
-
-    if fmt.has_alpha:
-        if fmt.is_premultiplied:
-            color_c = color_c * alpha_c[..., None]
-        combined = np.concatenate([color_c, alpha_c[..., None]], axis=2)
-    elif fmt == ImageFormat.RGBX:
-        ones = np.ones((*alpha_c.shape, 1), dtype=np.float32)
-        combined = np.concatenate([color_c, ones], axis=2)
-    else:
-        combined = color_c
-
-    if np.issubdtype(dtype, np.floating):
-        arr = cast_to_dtype(combined, dtype)
-    else:
-        arr = cast_to_dtype(combined * max_val, dtype)
-    return Image(arr, fmt)
+    return Image(pack_channels_float(color_straight_f32, alpha_f32, fmt, dtype), fmt)
 
 
 def _porter_duff_over(

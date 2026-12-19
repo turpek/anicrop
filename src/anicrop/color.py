@@ -137,6 +137,56 @@ def color_rgba_to_format_float(
     return vec.reshape(1, 1, -1), float(a)
 
 
+def unpack_channels_float(
+    data: np.ndarray, fmt: ImageFormat
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extrai cor em straight alpha float32 [0, 1] e canal alfa 2D float32 [0, 1]."""
+    max_val = dtype_max_value(data.dtype)
+    data_f = data.astype(np.float32) / max_val
+    h, w = data_f.shape[:2]
+
+    if fmt.has_alpha:
+        color = data_f[..., :-1]
+        alpha = np.clip(data_f[..., -1], 0.0, 1.0)
+        if fmt.is_premultiplied:
+            safe_a = np.where(alpha[..., None] > 1e-7, alpha[..., None], 1.0)
+            color = np.where(alpha[..., None] > 1e-7, color / safe_a, 0.0)
+        return np.clip(color, 0.0, 1.0), alpha
+
+    if fmt == ImageFormat.RGBX:
+        color = data_f[..., :3]
+    else:
+        color = data_f
+    alpha = np.ones((h, w), dtype=np.float32)
+    return np.clip(color, 0.0, 1.0), alpha
+
+
+def pack_channels_float(
+    color_straight_f32: np.ndarray,
+    alpha_f32: np.ndarray,
+    fmt: ImageFormat,
+    dtype: np.dtype,
+) -> np.ndarray:
+    """Empacota cor straight alpha [0, 1] e alfa [0, 1] no formato e dtype desejados."""
+    max_val = dtype_max_value(dtype)
+    alpha_c = np.clip(alpha_f32, 0.0, 1.0)
+    color_c = np.clip(color_straight_f32, 0.0, 1.0)
+
+    if fmt.has_alpha:
+        if fmt.is_premultiplied:
+            color_c = color_c * alpha_c[..., None]
+        combined = np.concatenate([color_c, alpha_c[..., None]], axis=2)
+    elif fmt == ImageFormat.RGBX:
+        ones = np.ones((*alpha_c.shape, 1), dtype=np.float32)
+        combined = np.concatenate([color_c, ones], axis=2)
+    else:
+        combined = color_c
+
+    if np.issubdtype(dtype, np.floating):
+        return cast_to_dtype(combined, dtype)
+    return cast_to_dtype(combined * max_val, dtype)
+
+
 def _rgba_to_prgba(data: np.ndarray) -> np.ndarray:
     """Pré-multiplica os canais RGB pelo canal alfa (RGBA -> PRGBA)."""
     h, w = data.shape[:2]
