@@ -33,6 +33,7 @@
   - **`Combine`**: Orquestração de composição, agrupamento (`merge`), rasterização plana (`flatten`) e cozimento (`bake`, `bake_stack`).
 - **Edição Não-Destrutiva e Patches:** Fila de edições locais (`EditLayer`) preservando os pixels originais da imagem.
 - **Filtros e Efeitos Anisotrópicos:** Envelope `BoundEffect` ancorado à matriz inversa da camada, filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
+- **Seleções Puras (`Selection`):** Objeto de valor puro sobre `Image` e `Region` (`rect`, `ellipse`, `lasso`, `from_alpha`, `from_magic_wand`, `from_color_range`), álgebra booleana (`|`, `&`, `-`, `^`), `invert`, `feather`, `expand`/`contract`, `contours()`, protocolo `Cacheable` e operações multi-dtype (`extract`, `erase`, `fill`).
 - **Cache Incremental & Protocolo Cacheable (`LayerCache`):** Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras ($O(1)$), particionamento declarativo de efeitos estáticos vs dinâmicos via protocolo `Cacheable` (com eliminação de `DynamicEffect` e de inspeção por bytecode `dis`) e isolamento contextual seguro por `effective_region` em patches.
 - **Backend Híbrido de Imagem & LOD:** Chaveamento transparente de dados de imagem (`Image`) entre `numpy.ndarray` (memória) e `MMapBuffer` (`np.memmap` no disco) para imagens gigantes ($\ge 8192\text{px}$), com pirâmide de nível de detalhe (*Level of Detail* - LOD) em `EditLayer`.
 - **I/O Modular de Alta Performance (`anicrop.io`):** Decodificação C/SIMD com subamostragem direta (*shrink-on-load*) via `PyvipsBackend` e fallback modular via `OpenCVBackend`.
@@ -77,6 +78,7 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
 
 - [docs/layer.md](docs/layer.md) — Detalhes de `BaseLayer`, `AbstractLeafLayer`, `Layer` e `EditLayer`.
 - **[docs/text.md](docs/text.md)** — Guia completo de `TextLayer`, `EditText`, `TextPath` (`ArcPath`, `WavePath`, `BezierPath`) e motores de renderização de texto.
+- **[docs/selection.md](docs/selection.md)** — Guia do módulo puro `Selection` (formas geométricas, varinha mágica, intervalo de cor, álgebra booleana e operações sobre `Image`).
 - **[docs/effect.md](docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
 - **[docs/spatial.md](docs/spatial.md)** — Operações de geometria 2D e uso da classe `Region`.
 - **[docs/container.md](docs/container.md)** — Estrutura de `LayerStack`, `GroupLayer` e `NodeContainerProtocol`.
@@ -309,6 +311,10 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
   - **Modo Dual Auto-Size vs Caixa Fixa:** `TextGeometry` acompanha dinamicamente o tamanho medido de `EditText` (preservado em translações puras); alterações de dimensões (`region`/`size`, `layout.resize_bounds`, `layout.fit`, `content.crop`) passam a aplicar word-wrap e recorte; `layout.fit_content(auto_size=True)` restaura `TextGeometry`.
   - **Texto em Caminho (`anicrop.text_path`):** `ArcPath`, `WavePath` e `BezierPath` com amostragem uniforme por comprimento de arco e alinhamento exato de linha de base (`yoffset` em `PyvipsTextRenderer` e métricas OpenCV em `OpenCVTextRenderer`), integrados a `EditText.path`, `LayerCache` e Undo/Redo.
   - **Cisalhamento e Perspectiva 4-cantos (`anicrop.transform`):** `mat_skew`, `mat_perspective` (`float64`), `is_perspective`, `TSkew` e `TPerspective` em `Composer`/`Transform` com detecção automática de `WarpMode.PERSPECTIVE` em `render_image`, Jacobiano projetivo em `BaseFrame.screen_scale`, assinatura projetiva no `LayerCache` e correção de bounds de `GroupLayer` em `ViewportFrame`.
+
+- **Módulo Puro de Seleção (`anicrop.selection.Selection`):**
+  - **Desacoplamento Total:** Opera estritamente sobre `Image` e `Region` (sem dependência de `Layer`, `Document`, `Container` ou `render.py`), expondo `mask` (`GRAY` `uint8`), `region`, `bounds`, `is_empty` e protocolo `Cacheable`.
+  - **Criação, Álgebra e Operações Multi-Dtype:** Construtores geométricos (`rect`, `ellipse` com AA analítico, `lasso`) e por imagem (`from_alpha`, `from_magic_wand` via `connectedComponents` em range fixo para 1/3/4 canais, `from_color_range` com `fuzziness`), álgebra (`|`, `&`, `-`, `^`, `invert`, `feather`, `expand`, `contract`, `contours`) e operações sobre `Image` (`extract`, `erase`, `fill`) compatíveis com `uint8`, `uint16` e `float32`.
 
 
 
