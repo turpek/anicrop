@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from anicrop.blend import BLEND_MODE, harmonize_rendered_image
-from anicrop.color import cast_to_dtype, dtype_max_value
+from anicrop.color import cast_to_dtype, dtype_max_value, normalize_color_rgba
 from anicrop.enums import BlendMode, ImageFormat
 from anicrop.image import Image
 from anicrop.selection import Selection
@@ -43,27 +43,6 @@ def _coerce_stroke_point(pt: PointLike) -> StrokePoint:
             float(pt[0]), float(pt[1]), max(0.0, min(1.0, float(pt[2])))
         )
     raise ValueError(f"Expected 2D or 3D stroke point, got length {len(pt)}.")
-
-
-def _normalize_brush_color(
-    color: tuple[int, int, int] | tuple[int, int, int, int],
-) -> tuple[int, int, int, int]:
-    """Normaliza tupla RGB ou RGBA para RGBA 8-bit com valores clampados em [0, 255]."""
-    if len(color) == 3:
-        r, g, b = color
-        a = 255
-    elif len(color) == 4:
-        r, g, b, a = color
-    else:
-        raise ValueError(
-            f"Brush color must have 3 (RGB) or 4 (RGBA) components, got {len(color)}."
-        )
-    return (
-        max(0, min(255, int(r))),
-        max(0, min(255, int(g))),
-        max(0, min(255, int(b))),
-        max(0, min(255, int(a))),
-    )
 
 
 def _extract_tip_alpha(tip: Image) -> np.ndarray:
@@ -174,7 +153,7 @@ class Brush:
             )
 
         self._radius: float = float(radius)
-        self._color: tuple[int, int, int, int] = _normalize_brush_color(color)
+        self._color: tuple[int, int, int, int] = normalize_color_rgba(color)
         self._hardness: float = float(hardness)
         self._opacity: float = float(opacity)
         self._flow: float = float(flow)

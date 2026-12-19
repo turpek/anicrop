@@ -84,6 +84,59 @@ def cast_to_dtype(arr: np.ndarray, dtype: np.dtype) -> np.ndarray:
     return np.clip(np.round(arr), 0.0, max_val).astype(dtype)
 
 
+ColorRGBA = tuple[int, int, int, int]
+ColorLike = tuple[int, int, int] | ColorRGBA
+
+
+def normalize_color_rgba(color: ColorLike) -> ColorRGBA:
+    """Normaliza tupla RGB ou RGBA para RGBA 8-bit com valores clampados em [0, 255]."""
+    if len(color) == 3:
+        r, g, b = color
+        a = 255
+    elif len(color) == 4:
+        r, g, b, a = color
+    else:
+        raise ValueError(
+            f"Cor deve ter 3 (RGB) ou 4 (RGBA) componentes, recebido {len(color)}."
+        )
+    return (
+        max(0, min(255, int(r))),
+        max(0, min(255, int(g))),
+        max(0, min(255, int(b))),
+        max(0, min(255, int(a))),
+    )
+
+
+def color_rgba_to_format_float(
+    color_rgba: ColorRGBA, fmt: ImageFormat
+) -> tuple[np.ndarray, float]:
+    """Converte cor RGBA uint8 para vetor float32 [0, 1] compatível com fmt e alfa normalizado."""
+    r = color_rgba[0] / 255.0
+    g = color_rgba[1] / 255.0
+    b = color_rgba[2] / 255.0
+    a = color_rgba[3] / 255.0
+
+    if fmt in (ImageFormat.BGRA, ImageFormat.BGR):
+        vec = np.array([b, g, r], dtype=np.float32)
+    elif fmt in (ImageFormat.GRAY, ImageFormat.GRAY_ALPHA):
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        vec = np.array([luma], dtype=np.float32)
+    elif fmt in (ImageFormat.CMYK, ImageFormat.CMYK_ALPHA):
+        k = 1.0 - max(r, g, b)
+        if k >= 1.0 - 1e-7:
+            vec = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+        else:
+            inv = 1.0 / (1.0 - k)
+            vec = np.array(
+                [(1.0 - r - k) * inv, (1.0 - g - k) * inv, (1.0 - b - k) * inv, k],
+                dtype=np.float32,
+            )
+    else:
+        vec = np.array([r, g, b], dtype=np.float32)
+
+    return vec.reshape(1, 1, -1), float(a)
+
+
 def _rgba_to_prgba(data: np.ndarray) -> np.ndarray:
     """Pré-multiplica os canais RGB pelo canal alfa (RGBA -> PRGBA)."""
     h, w = data.shape[:2]

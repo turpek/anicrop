@@ -7,7 +7,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from anicrop.color import cast_to_dtype
+from anicrop.color import cast_to_dtype, normalize_color_rgba
 from anicrop.enums import ImageFormat
 from anicrop.image import Image
 from anicrop.spatial import Point, Region
@@ -61,27 +61,6 @@ def _align_two_masks(
     buf_b[by:by + bh, bx:bx + bw] = arr_b
 
     return union_reg, buf_a, buf_b
-
-
-def _normalize_fill_color(
-    color: tuple[int, int, int] | tuple[int, int, int, int],
-) -> tuple[int, int, int, int]:
-    """Normaliza tupla RGB ou RGBA para RGBA 8-bit com valores clampados em [0, 255]."""
-    if len(color) == 3:
-        r, g, b = color
-        a = 255
-    elif len(color) == 4:
-        r, g, b, a = color
-    else:
-        raise ValueError(
-            f"Cor deve ter 3 (RGB) ou 4 (RGBA) componentes, recebido {len(color)}."
-        )
-    return (
-        max(0, min(255, int(r))),
-        max(0, min(255, int(g))),
-        max(0, min(255, int(b))),
-        max(0, min(255, int(a))),
-    )
 
 
 def _trim_mask(arr: np.ndarray, origin_x: float, origin_y: float) -> Selection:
@@ -594,7 +573,7 @@ class Selection:
         dtype: Any = np.uint8,
     ) -> tuple[Image, Region]:
         """Gera uma Image preenchida com color modulada pela máscara da seleção."""
-        r, g, b, a = _normalize_fill_color(color)
+        r, g, b, a = normalize_color_rgba(color)
         mask_u8 = self._mask_u8()
         h, w = mask_u8.shape[:2]
 

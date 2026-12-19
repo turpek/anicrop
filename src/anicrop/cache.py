@@ -61,12 +61,22 @@ def _resolve_layer_dtype(layer: AbstractLeafLayer) -> np.dtype:
     return np.dtype(np.uint8)
 
 
+def _resolve_padding_matrix(
+    layer: AbstractLeafLayer, surface: SurfaceProtocol | None
+) -> np.ndarray:
+    """Resolve a matriz ativa usada no cálculo de padding para a superfície."""
+    if surface is not None and hasattr(surface, "roi_matrix") and hasattr(surface, "fit_matrix"):
+        vp: Any = surface
+        return vp.roi_matrix @ vp.fit_matrix() @ layer.matrix
+    return layer.matrix
+
+
 def _compute_surface_key(
     layer: AbstractLeafLayer, surface: SurfaceProtocol | None
 ) -> tuple[tuple[float, float, float, float], Point | None]:
     """Extrai escala da câmera (Viewport) e tamanho efetivo de recorte na superfície."""
     if surface is None:
-        bounds = expand_bounds(layer.global_region, layer)
+        bounds = expand_bounds(layer.global_region, layer, layer.matrix)
         return (1.0, 1.0, 1.0, 1.0), bounds.size
 
     mask = layer.mask
@@ -85,6 +95,7 @@ def _compute_surface_key(
         bounds = expand_bounds(
             rect_to_region(calculate_new_rect(m_total, layer.region.size)),
             layer,
+            m_total,
         )
         effective_view: Region | None = Region.from_size(*vp.size)
         if has_clip_mask and mask is not None and effective_view is not None:
@@ -105,7 +116,7 @@ def _compute_surface_key(
         effective_view = (
             effective_view & proj if effective_view.overlaps(proj) else None
         )
-    layer_region = expand_bounds(layer.global_region, layer)
+    layer_region = expand_bounds(layer.global_region, layer, layer.matrix)
     clip_size = (
         (layer_region & effective_view).size
         if effective_view is not None and layer_region.overlaps(effective_view)
@@ -119,12 +130,13 @@ def _compute_render_key(
 ) -> RenderKey:
     """Calcula a assinatura completa de saída/geometria que governa o baked_warp."""
     view_scale, clip_size = _compute_surface_key(layer, surface)
+    padding_matrix = _resolve_padding_matrix(layer, surface)
     return (
         layer.global_region.size,
         layer.control._offset,
         layer.format,
         _resolve_layer_dtype(layer),
-        layer.effects.get_padding(),
+        layer.effects.get_padding(padding_matrix),
         view_scale,
         clip_size,
     )
@@ -267,6 +279,7 @@ class CacheEffect(Effect):
         render_key: RenderKey,
         has_user_effects: bool = False,
         has_dynamic_following: bool = False,
+        padding_effects: tuple[Effect, ...] = (),
     ) -> None:
         super().__init__(visible=True, name="CacheEffect")
         self.status = status
@@ -276,9 +289,14 @@ class CacheEffect(Effect):
         self.render_key = render_key
         self.has_user_effects = has_user_effects
         self.has_dynamic_following = has_dynamic_following
+        self.padding_effects = padding_effects
 
-    def get_padding(self) -> tuple[int, int, int, int]:
-        return self.layer.effects.get_padding()
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
+        if not self.padding_effects:
+            return (0, 0, 0, 0)
+        return EffectStack(self.padding_effects).get_padding(matrix)
 
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
         return None
@@ -342,7 +360,9 @@ class CaptureBakedEffectsEffect(Effect):
         self.static_effects = static_effects or []
         self.has_dynamic_following = has_dynamic_following
 
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         return (0, 0, 0, 0)
 
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
@@ -463,6 +483,7 @@ def _build_cached_view(
                 render_key,
                 has_user_effects=has_user_effects,
                 has_dynamic_following=has_dynamic,
+                padding_effects=tuple(static_effects),
             ),
             *dynamic_effects,
         ])

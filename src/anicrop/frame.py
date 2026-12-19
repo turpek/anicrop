@@ -48,11 +48,13 @@ def calculate_mask_rect(mask: Mask | None, matrix: np.ndarray) -> Region | None:
     return None
 
 
-def expand_bounds(bounds: Region, base: AbstractBaseLayer) -> Region:
+def expand_bounds(
+    bounds: Region, base: AbstractBaseLayer, matrix: np.ndarray | None = None
+) -> Region:
     """Expande os limites geométricos de um nó de acordo com o padding dos efeitos ativos."""
     if not base.effects:
         return bounds
-    pad_t, pad_r, pad_b, pad_l = base.effects.get_padding()
+    pad_t, pad_r, pad_b, pad_l = base.effects.get_padding(matrix)
     if (pad_t | pad_r | pad_b | pad_l) == 0:
         return bounds
     return bounds.expand(
@@ -65,12 +67,13 @@ def expand_bounds(bounds: Region, base: AbstractBaseLayer) -> Region:
 
 def calculate_effective_region(base: BaseLayer) -> Region | None:
     """Calcula a região efetiva de renderização de um BaseLayer (global_region + padding + máscara)."""
-    roi = expand_bounds(base.global_region, base)
+    m_global = mat_global(base)
+    roi = expand_bounds(base.global_region, base, m_global)
     if roi.width <= 0 or roi.height <= 0:
         return None
 
     if base.mask is not None and base.mask.visible and not base.mask.invert:
-        projected = base.mask.projected_region(mat_global(base))
+        projected = base.mask.projected_region(m_global)
         if not roi.overlaps(projected):
             return None
         roi = roi & projected
@@ -171,9 +174,11 @@ class BaseFrame(ABC):
 
         return surface_region
 
-    def _expand_bounds(self, bounds: Region, base: BaseLayer) -> Region:
+    def _expand_bounds(
+        self, bounds: Region, base: BaseLayer, matrix: np.ndarray | None = None
+    ) -> Region:
         """Expande os limites geométricos da camada de acordo com o padding dos efeitos ativos."""
-        return expand_bounds(bounds, base)
+        return expand_bounds(bounds, base, matrix)
 
     @property
     def bounds(self) -> Region:
@@ -240,7 +245,7 @@ class ViewportFrame(BaseFrame):
             )
         else:
             bounds = rect_to_region(calculate_new_rect(matrix, base.region.size))
-        bounds = self._expand_bounds(bounds, base)
+        bounds = self._expand_bounds(bounds, base, matrix)
 
         super().__init__(
             base, bounds, view_region, effective_view, matrix=matrix, surface=viewport
@@ -281,7 +286,7 @@ class CanvasFrame(BaseFrame):
             )
             bounds = base.global_region
 
-        bounds = self._expand_bounds(bounds, base)
+        bounds = self._expand_bounds(bounds, base, matrix)
 
         super().__init__(
             base, bounds, view_region, view_target, matrix=matrix, surface=canvas
