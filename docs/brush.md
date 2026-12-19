@@ -92,3 +92,43 @@ apagar = ac.Brush(radius=10, color=(0, 0, 0), hardness=0.5)
 revelar.paint_into(mask_img, [(20, 40), (140, 40)], in_place=True)
 apagar.paint_into(mask_img, [(80, 40)], in_place=True)
 ```
+
+---
+
+## 5. Sessão Interativa no Documento: `PaintSession` e `ClipContext` (`paint.py`)
+
+O módulo `anicrop.paint` fornece as Peças 1 (`ClipContext`) e 3 (`PaintSession`) que conectam coordenadas de mouse (Canvas ou `Viewport`) ao motor puro `Brush`/`BrushStroke`, sem nenhuma ramificação em `render.py` ou `cache.py`:
+
+- **`PaintTarget`** (`LAYER` | `MASK`): define se a sessão cria um `EditLayer` nos pixels da camada ou pinta diretamente no buffer da `Mask` (disponível também em `ShapeLayer`, `TextLayer` e `GroupLayer` que possuam máscara).
+- **`ClipContext.from_layer(layer, *, target, canvas, selection, clip_to_layer)`**:
+  - Em `PaintTarget.LAYER`: intersecta `layer.global_region` (e ancestrais `GroupLayer` com `clips_children=True`), `canvas.region` e `selection`; quando a camada possui rotação/escala/cisalhamento (`has_distortion`), recorta exatamente pelo polígono projetado (`Selection.lasso`).
+  - Em `PaintTarget.MASK`: calcula `to_canvas` / `to_stroke` e `brush_scale`, intersecta com os limites da máscara e reprojeta `selection`/`canvas` para o espaço local da máscara.
+- **Mapeamento `Viewport`**: `Viewport.view_matrix`, `canvas_to_screen(pt)` e `screen_to_canvas(pt)` traduzem automaticamente eventos de tela em coordenadas de Canvas e projetam o `dirty_rect` retornado para `ViewportRender.render_patch`.
+- **Preview ao vivo (`_LiveStrokeEdit`)**: durante `begin`/`move`, um `EditLayer` efêmero com `cache_state()` versionado é anexado diretamente ao alvo bruto (fora do `HistoryProxy`), atualizando o `LayerCache` somente daquela camada e expandindo o `dirty_rect` pelo padding dos efeitos ativos (e grupos ancestrais).
+- **Entrega atômica (`commit` / `cancel`)**:
+  - `commit()`: remove o preview efêmero e grava **1 único comando** no `GlobalHistory` (`add_edit` em `LAYER`, ou restauração pré-traço + escrita via `ProxyMask` gerando 1 `SliceCommand` em `MASK`).
+  - `cancel()` / saída de `with doc.paint(...)`: descarta o preview (ou restaura os pixels originais da máscara) com **zero efeitos colaterais** e **0** entradas no histórico.
+  - Em `PaintTarget.MASK`, a mistura é sempre calculada sobre o snapshot original do traço, garantindo opacidade uniforme mesmo ao passar ida e volta sobre o mesmo ponto.
+
+```python
+import anicrop as ac
+
+doc = ac.Document("Pintura", 400, 300, history=True)
+layer = doc.add(ac.Layer(ac.Image.new((200, 150), ac.ImageFormat.RGBA, color=(40, 50, 70, 255)), name="Tela"))
+layer.x, layer.y = 100, 75
+layer.transform.rotate(-15.0)
+
+brush = ac.Brush(radius=12.0, color=(255, 110, 70), hardness=0.6)
+sel = ac.Selection.ellipse(ac.Region.from_rect(120, 90, 160, 120))
+
+# Modo interativo (GUI): preview ao vivo + dirty_rect + 1 Undo no commit()
+with doc.paint(layer, brush, selection=sel, blend_mode=ac.BlendMode.OVERLAY) as session:
+    dirty = session.begin((140, 150))
+    dirty = session.move((240, 140))
+    session.commit()
+
+# Atalho one-shot na máscara (descarta se não chamar commit)
+layer.set_mask(ac.Image.new((200, 150), ac.ImageFormat.GRAY, color=255), layer.region)
+erase = ac.Brush(radius=16.0, color=(0, 0, 0), hardness=0.4)
+doc.paint(layer, erase, target=ac.PaintTarget.MASK).stroke([(150, 130), (250, 170)])
+```
