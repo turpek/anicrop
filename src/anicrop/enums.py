@@ -44,6 +44,14 @@ class TextAlign(StrEnum):
     RIGHT = "right"
 
 
+class StrokePosition(StrEnum):
+    """Posicionamento do contorno em relação à silhueta da camada."""
+
+    OUTSIDE = "outside"
+    INSIDE = "inside"
+    CENTER = "center"
+
+
 class InterpMode(Enum):
     """Opções de interpolação do OpenCV para o motor de renderização."""
 

@@ -16,6 +16,18 @@ if TYPE_CHECKING:
     from anicrop.mask import Mask
 
 
+def _call_effect_padding(
+    effect: Effect, matrix: np.ndarray | None
+) -> tuple[int, int, int, int]:
+    """Invoca get_padding aceitando efeitos legados que ainda não declaram o parâmetro matrix."""
+    if matrix is None:
+        return effect.get_padding()
+    try:
+        return effect.get_padding(matrix)
+    except TypeError:
+        return effect.get_padding()
+
+
 class Effect(ABC):
     """Classe base abstrata para qualquer efeito ou filtro puro de processamento de pixels."""
 
@@ -27,7 +39,9 @@ class Effect(ABC):
         return f"{self.__class__.__name__}(name={self.name!r}, visible={self.visible})"
 
     @abstractmethod
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         """Retorna a margem extra (top, right, bottom, left) necessária para efeitos de expansão."""
         pass
 
@@ -95,11 +109,14 @@ class BoundEffect(Effect):
             "mask": mask_state,
         }
 
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         """Retorna o padding do efeito interno se visível."""
         if not self.visible:
             return (0, 0, 0, 0)
-        return self.effect.get_padding()
+        effective_matrix = (matrix @ self.matrix) if matrix is not None else None
+        return _call_effect_padding(self.effect, effective_matrix)
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         """Aplica o efeito calculando a matriz delta combinada e aplicando modulação por máscara."""
@@ -152,15 +169,17 @@ class EffectStack(NamedStack[Effect]):
             isinstance(candidate, BoundEffect) and candidate.effect is target
         )
 
-    def get_padding(self) -> tuple[int, int, int, int]:
-        """Calcula a margem agregada máxima (top, right, bottom, left) dos efeitos visíveis."""
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
+        """Calcula a margem agregada acumulada (top, right, bottom, left) dos efeitos visíveis."""
         top, right, bottom, left = 0, 0, 0, 0
         for effect in self._items:
             if not effect.visible:
                 continue
-            pt, pr, pb, pl = effect.get_padding()
-            top = max(top, pt)
-            right = max(right, pr)
-            bottom = max(bottom, pb)
-            left = max(left, pl)
+            pt, pr, pb, pl = _call_effect_padding(effect, matrix)
+            top += max(0, pt)
+            right += max(0, pr)
+            bottom += max(0, pb)
+            left += max(0, pl)
         return top, right, bottom, left

@@ -10,7 +10,7 @@ from .container import GroupLayer
 from .document import Document
 from .edit_layer import CropEditLayer, EditLayer, EditStack
 from .effect import BoundEffect, Effect, EffectStack
-from .enums import BlendMode, ImageFormat, TextAlign
+from .enums import BlendMode, ImageFormat, StrokePosition, TextAlign
 from .frame import BaseFrame, CanvasFrame, ViewportFrame
 from .image import Image, get_memory_threshold, set_memory_threshold
 from .interfaces.cache import Cacheable
@@ -20,6 +20,7 @@ from .scratch import ScratchBuffer
 from .selection import Selection
 from .spatial import Point, Region, Span
 from .stack import NamedStack
+from .style import DropShadowEffect, OuterGlowEffect, StrokeEffect
 from .text import EditText
 from .text_layer import TextLayer
 from .text_path import ArcPath, BezierPath, TextPath, WavePath
@@ -46,6 +47,10 @@ __all__ = [
     "BlendMode",
     "ImageFormat",
     "TextAlign",
+    "StrokePosition",
+    "StrokeEffect",
+    "DropShadowEffect",
+    "OuterGlowEffect",
     "EditText",
     "TextPath",
     "ArcPath",

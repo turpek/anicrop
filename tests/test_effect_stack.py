@@ -162,14 +162,50 @@ def test_effect_stack_insert_move_and_swap():
     assert list(stack) == [e1, e2, e3]
 
 
-def test_effect_stack_get_padding_aggregates_max():
-    """Valida calculo de margem agregada maxima entre todos os efeitos visiveis."""
+def test_effect_stack_get_padding_aggregates_sum():
+    """Valida calculo de margem agregada acumulada entre todos os efeitos visiveis."""
     stack = EffectStack()
     stack.add(DummyEffect(pad=5, visible=True))
     stack.add(DummyEffect(pad=12, visible=True))
     stack.add(DummyEffect(pad=20, visible=False))
 
-    assert stack.get_padding() == (12, 12, 12, 12)
+    assert stack.get_padding() == (17, 17, 17, 17)
+
+
+class ScalablePaddingEffect(Effect):
+    def __init__(self, pad: int = 0, visible: bool = True, name: str = "Scalable"):
+        super().__init__(visible=visible, name=name)
+        self.pad = pad
+
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
+        if not self.visible:
+            return (0, 0, 0, 0)
+        scale = float(np.hypot(matrix[0, 0], matrix[1, 0])) if matrix is not None else 1.0
+        scaled = int(round(self.pad * scale))
+        return (scaled, scaled, scaled, scaled)
+
+    def apply(self, image: Image, matrix: np.ndarray) -> Image:
+        return image
+
+    def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
+        return None
+
+
+def test_effect_stack_get_padding_with_matrix_and_bound_effect():
+    """Valida propagacao de matrix em BoundEffect e compatibilidade com efeito legado."""
+    layer = Layer(Image.new((50, 50), ImageFormat.RGBA))
+    layer.transform.scale(2.0, 2.0)
+
+    stack = EffectStack()
+    stack.add(ScalablePaddingEffect(pad=5))
+    stack.add(BoundEffect.from_layer(layer, ScalablePaddingEffect(pad=4)))
+    stack.add(DummyEffect(pad=3))
+
+    scale_2x = np.diag([2.0, 2.0, 1.0])
+    # 5 * 2 (scalable) + 4 * 1 (BoundEffect cancela scale da layer) + 3 (legado) = 17
+    assert stack.get_padding(scale_2x) == (17, 17, 17, 17)
 
 
 class RawPaddingEffect(Effect):

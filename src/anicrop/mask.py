@@ -81,7 +81,9 @@ class Mask(EditLayer, Effect):
         rect = calculate_new_rect(mask_matrix, self.region.size)
         return rect_to_region(rect)
 
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         """Retorna a margem necessária. Máscaras apenas restringem área, portanto padding é zero."""
         return (0, 0, 0, 0)
 

@@ -50,17 +50,33 @@ class BlurFilter(Effect):
             "strength": self.strength,
         }
 
-    def get_padding(self) -> tuple[int, int, int, int]:
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
         """Calcula a margem de expansão (top, right, bottom, left) necessária para o desfoque."""
         if not self.affect_alpha or self.strength <= 0.0:
             return (0, 0, 0, 0)
 
         multiplier = 3.0 if self.mode == BlurMode.GAUSSIAN else 1.0
 
-        if self.angle != 0.0:
-            rad = math.radians(self.angle)
-            len_x = self.radius_x * multiplier
-            len_y = self.radius_y * multiplier if self.radius_y > 0 else len_x
+        if matrix is not None:
+            scale_x = math.hypot(float(matrix[0, 0]), float(matrix[1, 0]))
+            scale_y = math.hypot(float(matrix[0, 1]), float(matrix[1, 1]))
+            mat_angle = math.degrees(
+                math.atan2(float(matrix[1, 0]), float(matrix[0, 0]))
+            )
+            rx = self.radius_x * scale_x
+            ry = self.radius_y * scale_y
+            eff_angle = self.angle + mat_angle
+        else:
+            rx = self.radius_x
+            ry = self.radius_y
+            eff_angle = self.angle
+
+        if eff_angle != 0.0:
+            rad = math.radians(eff_angle)
+            len_x = rx * multiplier
+            len_y = ry * multiplier if ry > 0 else len_x
             pad_x = int(
                 math.ceil(abs(math.cos(rad)) * len_x + abs(math.sin(rad)) * len_y)
             )
@@ -68,12 +84,8 @@ class BlurFilter(Effect):
                 math.ceil(abs(math.sin(rad)) * len_x + abs(math.cos(rad)) * len_y)
             )
         else:
-            pad_x = (
-                int(math.ceil(self.radius_x * multiplier)) if self.radius_x > 0 else 0
-            )
-            pad_y = (
-                int(math.ceil(self.radius_y * multiplier)) if self.radius_y > 0 else 0
-            )
+            pad_x = int(math.ceil(rx * multiplier)) if rx > 0 else 0
+            pad_y = int(math.ceil(ry * multiplier)) if ry > 0 else 0
 
         return (pad_y, pad_x, pad_y, pad_x)
 
