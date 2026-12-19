@@ -7,6 +7,7 @@ from anicrop.canvas import Canvas
 from anicrop.container import GroupLayer
 from anicrop.document import Document
 from anicrop.enums import ImageFormat
+from anicrop.geometry import FitGroupGeometry
 from anicrop.image import Image
 from anicrop.layer import Layer
 from anicrop.render import BaseRenderer, CanvasRender, ViewportRender
@@ -305,12 +306,7 @@ def test_canvas_render_scene_group_layer_scenarios(
     child = make_layer(w=cw, h=ch, x=cx, y=cy)
     group.append(child)
 
-    mocker.patch.object(
-        type(group.control.frame),
-        "global_region",
-        new_callable=mocker.PropertyMock,
-        return_value=Region.from_rect(*group_frame_rect),
-    )
+    group.frame = FitGroupGeometry(group, Region.from_rect(*group_frame_rect))
 
     canvas = Canvas.from_size(300, 300)
     spy_view = mocker.spy(Image, "view")
@@ -323,7 +319,7 @@ def test_canvas_render_scene_group_layer_scenarios(
     assert spy_view.call_args_list[1][0][1] == Region.from_rect(*expect_group_slice)
 
 
-def test_canvas_render_scene_nested_group_layers(mocker, monkeypatch):
+def test_canvas_render_scene_nested_group_layers(mocker):
     """Testa a composição em cascata de múltiplos níveis de GroupLayers aninhados."""
 
     def fake_render_area(layer, frame, interp=None):
@@ -343,18 +339,8 @@ def test_canvas_render_scene_nested_group_layers(mocker, monkeypatch):
     root_group.transform.translate(50, 50)
     sub_group.transform.translate(30, 30)
 
-    def mock_global_region(self):
-        if self is sub_group.control.frame:
-            return Region.from_rect(80, 80, 80, 80)
-        elif self is root_group.control.frame:
-            return Region.from_rect(50, 50, 150, 150)
-        return self._calculate_region("global_region")
-
-    monkeypatch.setattr(
-        type(root_group.control.frame),
-        "global_region",
-        property(mock_global_region),
-    )
+    sub_group.frame = FitGroupGeometry(sub_group, Region.from_rect(80, 80, 80, 80))
+    root_group.frame = FitGroupGeometry(root_group, Region.from_rect(50, 50, 150, 150))
 
     canvas = Canvas.from_size(300, 300)
     spy_view = mocker.spy(Image, "view")

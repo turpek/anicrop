@@ -160,6 +160,11 @@ class GeometryStrategy(ABC):
         return cached
 
     @property
+    def clips_children(self) -> bool:
+        """Indica se esta estratégia impõe uma moldura explícita que recorta filhos."""
+        return False
+
+    @property
     def global_region(self) -> Region:
         return self._resolve_global_region()
 
@@ -262,6 +267,11 @@ class FitGroupGeometry(GeometryStrategy):
         self._initial_matrix = np.copy(base.matrix)
         rect = calculate_region_rect(mat_inverse(base.matrix), region)
         self._region = Region.from_rect(*rect)
+
+    @property
+    def clips_children(self) -> bool:
+        """FitGroupGeometry define uma moldura explícita que recorta o conteúdo dos filhos."""
+        return True
 
     def _compute_matrix(self) -> ndarray:
         return self._base.matrix

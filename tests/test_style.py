@@ -6,6 +6,7 @@ import pytest
 from anicrop import (
     BoundEffect,
     Canvas,
+    CanvasFrame,
     CanvasRender,
     Document,
     DropShadowEffect,
@@ -15,6 +16,7 @@ from anicrop import (
     Layer,
     LayerCache,
     OuterGlowEffect,
+    Region,
     StrokeEffect,
     StrokePosition,
     TextLayer,
@@ -23,6 +25,7 @@ from anicrop import (
 )
 from anicrop.color import dtype_max_value
 from anicrop.composition import clone_layer, clone_text_layer
+from anicrop.geometry import FitGroupGeometry
 from anicrop.interfaces.cache import Cacheable
 from anicrop.transform import mat_rotation, mat_scale
 
@@ -460,3 +463,41 @@ def test_group_layer_expands_bounds_for_child_and_group_style_padding():
     zoomed = ViewportRender().render_scene([group], vp)
     assert zoomed[124, 124, 2] > 100
     assert zoomed[132, 132, 1] > 0
+
+
+def test_group_layer_auto_bounds_no_overpadding_across_siblings():
+    """Valida que grupo automatico une regioes exatas dos filhos sem over-padding entre irmaos."""
+    canvas = Canvas.from_size(200, 100)
+    child_a = Layer(make_square_image(size=20, rect=(0, 0, 20, 20)))
+    child_a.transform.translate(20, 20)
+    child_a.effects.add(DropShadowEffect(offset=(20.0, 0.0), blur=0.0, opacity=1.0))
+
+    child_b = Layer(make_square_image(size=20, rect=(0, 0, 20, 20)))
+    child_b.transform.translate(120, 20)
+
+    group = GroupLayer(name="AutoGroup")
+    group.append(child_a)
+    group.append(child_b)
+
+    frame = CanvasFrame(group, canvas)
+    assert group.frame.clips_children is False
+    assert frame.bounds.x.end == 140.0
+
+
+def test_group_layer_fit_geometry_clips_child_effects():
+    """Valida que FitGroupGeometry recorta efeitos expansivos do filho na moldura do grupo."""
+    canvas = Canvas.from_size(120, 120)
+    child = Layer(make_square_image(size=30, rect=(0, 0, 30, 30), color=(255, 0, 0, 255)))
+    child.transform.translate(40, 40)
+    child.effects.add(
+        DropShadowEffect(offset=(20.0, 0.0), blur=0.0, opacity=1.0, color=(0, 0, 255, 255))
+    )
+
+    group = GroupLayer(name="ClippedGroup")
+    group.append(child)
+    group.frame = FitGroupGeometry(group, Region.from_rect(40, 40, 35, 35))
+
+    rendered = CanvasRender().render_scene([group], canvas)
+    assert group.frame.clips_children is True
+    assert rendered[55, 72, 2] == 255
+    assert rendered[55, 80, 3] == 0
