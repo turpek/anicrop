@@ -437,3 +437,26 @@ def test_clone_layer_and_text_layer_isolate_style_effects():
 
     cloned_text.effects[0].offset = (15.0, 15.0)  # type: ignore[attr-defined]
     assert text.effects[0].offset == (5.0, 5.0)  # type: ignore[attr-defined]
+
+
+def test_group_layer_expands_bounds_for_child_and_group_style_padding():
+    """Valida que GroupLayer expande bounds com padding dos efeitos dos filhos sem clipping."""
+    canvas = Canvas.from_size(140, 140)
+    layer = Layer(make_square_image(size=30, rect=(0, 0, 30, 30), color=(255, 0, 0, 255)))
+    layer.transform.translate(40, 40)
+    layer.effects.add(StrokeEffect(width=6.0, color=(0, 255, 0, 255), position=StrokePosition.OUTSIDE))
+    layer.effects.add(DropShadowEffect(offset=(14.0, 14.0), blur=2.0, opacity=1.0, color=(0, 0, 255, 255)))
+
+    group = GroupLayer(name="StyledGroup")
+    group.append(layer)
+    group.effects.add(OuterGlowEffect(blur=4.0, color=(0, 255, 255, 255), opacity=0.9))
+
+    rendered = CanvasRender().render_scene([group], canvas)
+    # Borda do layer em (70, 70); sombra deslocada +14 alcança (84, 84) e glow do grupo vai além
+    assert rendered[83, 83, 2] > 100
+    assert rendered[88, 88, 1] > 0
+
+    vp = Viewport((210, 210), fit_scale=1.5, canvas=canvas)
+    zoomed = ViewportRender().render_scene([group], vp)
+    assert zoomed[124, 124, 2] > 100
+    assert zoomed[132, 132, 1] > 0
