@@ -21,6 +21,7 @@ Projetado com rigor matemático e precisão geométrica, o motor utiliza uma ár
 - 🎭 **Máscaras e Filtros Anisotrópicos:** Efeitos ancorados à matriz da camada (`BoundEffect`), filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
 - ✨ **Estilos de Camada (`StrokeEffect`, `DropShadowEffect`, `OuterGlowEffect`, `GradientOverlayEffect`):** Contorno vetorial anti-aliased por SDF (`OUTSIDE`, `INSIDE`, `CENTER`), sombra projetada com `offset`, `blur`, `spread`, `knockout` e opção `global_light`, brilho externo simétrico e sobreposição de gradiente — integrados ao `EffectStack` com soma de padding escalável por `matrix`, `LayerCache` e Undo/Redo automático.
 - 🎚️ **Ajustes de Cor e Tom (`anicrop.adjustment`):** 9 efeitos puros `Cacheable` e multi-dtype (`BrightnessContrastEffect`, `ExposureEffect`, `HueSaturationEffect`, `LevelsEffect`, `CurvesEffect` com LUT PCHIP cúbica monotônica, `ColorBalanceEffect`, `SharpenEffect`, `InvertEffect`, `ThresholdEffect`), com suporte a `BoundEffect` com máscara e Undo/Redo automático.
+- 🔀 **Modos de Mesclagem (`BlendMode`):** 16 modos suportados — clássicos W3C (`NORMAL`, `NORMAL_LINEAR`, `MULTIPLY`, `SCREEN`, `OVERLAY`, `SOFT_LIGHT`, `HARD_LIGHT`, `DARKEN`, `LIGHTEN`, `COLOR_DODGE`, `COLOR_BURN`, `DIFFERENCE`, `ADD`) e modos de stitching/recorte (`HARD_MASKING`, `SOLID_FILL`, `CLIP`), com aceleração nativa em Cython/OpenMP multi-dtype (`uint8`/`uint16`/`float32`) e fallback NumPy.
 - ✂️ **Seleções Puras (`Selection`):** Máscaras de seleção geométricas (`rect`, `ellipse`, `lasso`) e por pixels (`from_alpha`, `from_magic_wand`, `from_color_range`) com álgebra booleana (`|`, `&`, `-`, `^`), *feather*, expansão/contração, contornos para UI e operações multi-dtype sobre `Image` (`extract`, `erase`, `fill`).
 - 🖌️ **Motor de Pincel (`Brush` / `BrushStroke`):** Pontas paramétricas analíticas (`hardness`, `roundness`, `angle`, `follow_direction`) e customizadas (`tip: Image`, importador GIMP `.gbr` v2, presets `to_dict`/`from_dict`), dinâmicas determinísticas (`scatter`, `size_jitter`, `angle_jitter`, `opacity_jitter`, pressão), opacidade uniforme por traço, *airbrush* (`flow`), sessão incremental com `dirty_rect`, clipping em tempo real contra `Region`/`Selection` e pintura direta em `RGBA`/`GRAY` (`paint_into`).
 - ⚡ **Cache Incremental & Protocolo Cacheable:** Otimização para renderização contínua e interativa via `LayerCache`. Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras, particionamento declarativo via protocolo `Cacheable` (com execução incremental de efeitos dinâmicos a cada frame) e ativação contextual segura por `effective_region` em patches.
@@ -150,6 +151,14 @@ A estrutura de cena adota o padrão *Composite*, tratando nós individuais e con
 - `layer.effects.add(BrightnessContrastEffect(brightness=0.1, contrast=1.25))` / `ExposureEffect(exposure=0.5, gamma=1.1)` / `HueSaturationEffect(hue=30, saturation=0.25)`: Ajustes fotográficos não-destrutivos preservando alfa, formato e dtype (`uint8`/`uint16`/`float32`).
 - `layer.effects.add(LevelsEffect(in_black=0.1, in_white=0.9))` / `CurvesEffect(rgb=[(0, 0), (0.25, 0.15), (0.75, 0.85), (1, 1)])` / `ColorBalanceEffect(shadows=..., midtones=..., highlights=...)`: Controle tonal fino com interpolação cúbica monotônica (PCHIP) e balanço de cores por região de luminância.
 - `layer.effects.add(SharpenEffect(amount=1.5, radius=1.5))` / `InvertEffect()` / `ThresholdEffect(level=0.5)`: Nitidez (*Unsharp Mask* escalável pela matriz), inversão e binarização.
+
+### Modos de Mesclagem (`BlendMode`)
+- Suporta modos clássicos W3C (`SCREEN`, `OVERLAY`, `SOFT_LIGHT`, `HARD_LIGHT`, `DARKEN`, `LIGHTEN`, `COLOR_DODGE`, `COLOR_BURN`, `DIFFERENCE`, `ADD`, `MULTIPLY`, `NORMAL`, `NORMAL_LINEAR`) além de `HARD_MASKING`, `SOLID_FILL` e `CLIP`, com kernel unificado Cython/OpenMP (`blend_separable`) multi-dtype.
+- ```python
+  layer = Layer(img, blend_mode=BlendMode.OVERLAY)
+  layer.add_edit(patch, region, blend_mode=BlendMode.SCREEN)
+  group = GroupLayer(name="Efeitos", blend_mode=BlendMode.SOFT_LIGHT)
+  ```
 
 ### Disposição Espacial e Moldura (`layer.layout` / `doc.layout`)
 Opera exclusivamente sobre a moldura lógica e o alinhamento de nós no Espaço Global sem alterar pixels:
