@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 from abc import ABC
+from functools import reduce
+from operator import or_
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
@@ -65,61 +67,54 @@ def expand_bounds(
     )
 
 
-def _expand_with_padding(bounds: Region, pad: tuple[int, int, int, int]) -> Region:
-    """Expande uma Region usando a tupla (top, right, bottom, left) já sanitizada."""
-    pad_t, pad_r, pad_b, pad_l = pad
-    if (pad_t | pad_r | pad_b | pad_l) == 0:
-        return bounds
-    return bounds.expand(
-        top=max(0, pad_t),
-        right=max(0, pad_r),
-        bottom=max(0, pad_b),
-        left=max(0, pad_l),
-    )
-
-
-def _subtree_effect_padding(
+def _resolve_render_bounds(
     node: BaseLayer,
     m_view: np.ndarray | None = None,
     local: bool = False,
-) -> tuple[int, int, int, int]:
-    """Calcula padding dos efeitos do nó somado ao máximo dos paddings dos filhos renderizáveis."""
+) -> Region:
+    """Resolve bounds de renderização: união exata dos filhos em grupos automáticos ou moldura em grupos com clipping."""
     if local:
         matrix = m_view if m_view is not None else np.identity(3, dtype=np.float64)
     else:
         m_node = mat_global(node)
         matrix = (m_view @ m_node) if m_view is not None else m_node
 
-    own_t, own_r, own_b, own_l = (
-        node.effects.get_padding(matrix) if node.effects else (0, 0, 0, 0)
-    )
-    own_t = max(0, own_t)
-    own_r = max(0, own_r)
-    own_b = max(0, own_b)
-    own_l = max(0, own_l)
+    if isinstance(node, AbstractGroupLayer) and not node.frame.clips_children:
+        child_regions = [
+            _resolve_render_bounds(child, m_view=m_view, local=local)
+            for child in node
+            if child.is_renderable
+        ]
+        if child_regions:
+            bounds = reduce(or_, child_regions)
+        else:
+            ref = node.region if local else node.global_region
+            bounds = (
+                rect_to_region(calculate_region_rect(m_view, ref))
+                if m_view is not None
+                else ref
+            )
+        return expand_bounds(bounds, node, matrix)
 
     if isinstance(node, AbstractGroupLayer):
-        max_t, max_r, max_b, max_l = 0, 0, 0, 0
-        for child in node:
-            if not child.is_renderable:
-                continue
-            ct, cr, cb, cl = _subtree_effect_padding(child, m_view=m_view, local=local)
-            max_t = max(max_t, ct)
-            max_r = max(max_r, cr)
-            max_b = max(max_b, cb)
-            max_l = max(max_l, cl)
-        return (own_t + max_t, own_r + max_r, own_b + max_b, own_l + max_l)
+        ref = node.region if local else node.global_region
+        bounds = (
+            rect_to_region(calculate_region_rect(m_view, ref))
+            if m_view is not None
+            else ref
+        )
+    elif m_view is not None:
+        bounds = rect_to_region(calculate_new_rect(matrix, node.region.size))
+    else:
+        bounds = node.region if local else node.global_region
 
-    return (own_t, own_r, own_b, own_l)
+    return expand_bounds(bounds, node, matrix)
 
 
 def calculate_effective_region(base: BaseLayer) -> Region | None:
     """Calcula a região efetiva de renderização de um BaseLayer (global_region + padding + máscara)."""
     m_global = mat_global(base)
-    roi = _expand_with_padding(
-        base.global_region,
-        _subtree_effect_padding(base, m_view=None, local=False),
-    )
+    roi = _resolve_render_bounds(base, m_view=None, local=False)
     if roi.width <= 0 or roi.height <= 0:
         return None
 
@@ -288,17 +283,7 @@ class ViewportFrame(BaseFrame):
         effective_view = self._effective_view(
             screen_region, view_region, base.mask, matrix
         )
-        if isinstance(base, AbstractGroupLayer):
-            bounds = rect_to_region(
-                calculate_region_rect(
-                    m_view, base.region if local else base.global_region
-                )
-            )
-        else:
-            bounds = rect_to_region(calculate_new_rect(matrix, base.region.size))
-        bounds = _expand_with_padding(
-            bounds, _subtree_effect_padding(base, m_view=m_view, local=local)
-        )
+        bounds = _resolve_render_bounds(base, m_view=m_view, local=local)
 
         super().__init__(
             base, bounds, view_region, effective_view, matrix=matrix, surface=viewport
@@ -331,17 +316,13 @@ class CanvasFrame(BaseFrame):
                 view_target = rect_to_region(rect)
             else:
                 view_target = None
-            bounds = base.region
         else:
             matrix = m_global
             view_target = self._effective_view(
                 canvas.region, view_region, base.mask, matrix
             )
-            bounds = base.global_region
 
-        bounds = _expand_with_padding(
-            bounds, _subtree_effect_padding(base, m_view=None, local=local)
-        )
+        bounds = _resolve_render_bounds(base, m_view=None, local=local)
 
         super().__init__(
             base, bounds, view_region, view_target, matrix=matrix, surface=canvas
