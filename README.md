@@ -18,6 +18,7 @@ Projetado com rigor matemático e precisão geométrica, o motor utiliza uma ár
 - ⚡ **I/O Modular:** Decodificação e subamostragem direta (*shrink-on-load*) nativa em C/SIMD via `PyvipsBackend` com fallback transparente para `OpenCVBackend`.
 - 💾 **Backend Híbrido & LOD:** Chaveamento transparente de buffers para memória virtual em disco (`np.memmap` / `MMapBuffer`) em imagens de altíssima resolução com pirâmide de nível de detalhe (*Level of Detail*).
 - 🎭 **Máscaras e Filtros Anisotrópicos:** Efeitos ancorados à matriz da camada (`BoundEffect`), filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
+- ✨ **Estilos de Camada (`StrokeEffect`, `DropShadowEffect`, `OuterGlowEffect`):** Contorno vetorial anti-aliased por SDF (`OUTSIDE`, `INSIDE`, `CENTER`), sombra projetada com `offset`, `blur`, `spread`, `knockout` e opção `global_light`, e brilho externo simétrico — integrados ao `EffectStack` com soma de padding escalável por `matrix`, `LayerCache` e Undo/Redo automático.
 - ✂️ **Seleções Puras (`Selection`):** Máscaras de seleção geométricas (`rect`, `ellipse`, `lasso`) e por pixels (`from_alpha`, `from_magic_wand`, `from_color_range`) com álgebra booleana (`|`, `&`, `-`, `^`), *feather*, expansão/contração, contornos para UI e operações multi-dtype sobre `Image` (`extract`, `erase`, `fill`).
 - 🖌️ **Motor de Pincel (`Brush` / `BrushStroke`):** Pontas paramétricas analíticas (`hardness`, `roundness`, `angle`, `follow_direction`) e customizadas (`tip: Image`, importador GIMP `.gbr` v2, presets `to_dict`/`from_dict`), dinâmicas determinísticas (`scatter`, `size_jitter`, `angle_jitter`, `opacity_jitter`, pressão), opacidade uniforme por traço, *airbrush* (`flow`), sessão incremental com `dirty_rect`, clipping em tempo real contra `Region`/`Selection` e pintura direta em `RGBA`/`GRAY` (`paint_into`).
 - ⚡ **Cache Incremental & Protocolo Cacheable:** Otimização para renderização contínua e interativa via `LayerCache`. Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras, particionamento declarativo via protocolo `Cacheable` (com execução incremental de efeitos dinâmicos a cada frame) e ativação contextual segura por `effective_region` em patches.
@@ -131,6 +132,11 @@ A estrutura de cena adota o padrão *Composite*, tratando nós individuais e con
 ### Pincel e Traços (`Brush` & `BrushStroke`)
 - `Brush(radius=12, hardness=0.4, roundness=0.3, angle=45, scatter=0.5, tip=...)` / `Brush.from_gbr("chalk.gbr")`: Configuração de ponta, dinâmicas, importação GIMP `.gbr` v2 e serialização JSON (`to_dict`/`from_dict`).
 - `brush.render_stroke(points, clip_region=..., selection=...)` / `BrushStroke.begin/move/end` / `brush.paint_into(img, points)`: Traços em lote ou incrementais (com `dirty_rect`) recortados em tempo real por `Region`/`Selection`, compatíveis com `RGBA`/`BGRA` e máscaras `GRAY`.
+
+### Estilos de Camada (`StrokeEffect`, `DropShadowEffect`, `OuterGlowEffect`)
+- `layer.effects.add(StrokeEffect(width=4.0, color=(255, 255, 255), position=StrokePosition.OUTSIDE))`: Contorno anti-aliased via SDF subpixel compatível com `OUTSIDE`, `INSIDE` (inclusive em imagens `RGB` opacas) e `CENTER`.
+- `layer.effects.add(DropShadowEffect(offset=(8, 8), blur=6.0, spread=2.0, opacity=0.65, knockout=False, global_light=True))`: Sombra projetada com direção fixa na tela (`global_light=True`) ou acompanhando a rotação da camada (`global_light=False`).
+- `layer.effects.add(OuterGlowEffect(blur=10.0, spread=2.0, color=(0, 220, 255), opacity=0.8))`: Brilho externo simétrico reaproveitável em `Layer`, `TextLayer` e `GroupLayer`, com soma automática de padding em pilhas de efeitos e cache incremental (`Cacheable`).
 
 ### Disposição Espacial e Moldura (`layer.layout` / `doc.layout`)
 Opera exclusivamente sobre a moldura lógica e o alinhamento de nós no Espaço Global sem alterar pixels:
