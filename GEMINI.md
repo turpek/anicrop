@@ -35,6 +35,7 @@
 - **Edição Não-Destrutiva e Patches:** Fila de edições locais (`EditLayer`) preservando os pixels originais da imagem.
 - **Filtros e Efeitos Anisotrópicos:** Envelope `BoundEffect` ancorado à matriz inversa da camada, filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
 - **Estilos de Camada (`anicrop.style`):** `StrokeEffect` (SDF subpixel com `StrokePosition.OUTSIDE`/`INSIDE`/`CENTER`), `DropShadowEffect` (`offset`, `blur`, `spread`, `knockout`, `global_light`), `OuterGlowEffect` e `GradientOverlayEffect`, todos implementando `Cacheable`, com `Effect.get_padding(matrix=None)` e soma acumulada de paddings em `EffectStack`/`CacheEffect`.
+- **Ajustes de Cor e Tom (`anicrop.adjustment`):** 9 efeitos puros `Cacheable` e multi-dtype (`BrightnessContrastEffect`, `ExposureEffect`, `HueSaturationEffect`, `LevelsEffect`, `CurvesEffect` com LUT PCHIP cúbica monotônica, `ColorBalanceEffect`, `SharpenEffect`, `InvertEffect`, `ThresholdEffect`), reusando `unpack_channels_float`/`pack_channels_float` de `anicrop.color`.
 - **Seleções Puras (`Selection`):** Objeto de valor puro sobre `Image` e `Region` (`rect`, `ellipse`, `lasso`, `from_alpha`, `from_magic_wand`, `from_color_range`), álgebra booleana (`|`, `&`, `-`, `^`), `invert`, `feather`, `expand`/`contract`, `contours()`, protocolo `Cacheable` e operações multi-dtype (`extract`, `erase`, `fill`).
 - **Motor Puro de Pincel (`Brush` / `BrushStroke` / `StrokePoint`):** Pontas paramétricas analíticas (`hardness`, `roundness`, `angle`, `follow_direction`) e customizadas (`tip: Image`, importador GIMP `.gbr` v2, `to_dict`/`from_dict`), dinâmicas determinísticas (`scatter`, `size_jitter`, `angle_jitter`, `opacity_jitter`, pressão), opacidade uniforme por traço, `flow`, sessão incremental com `dirty_rect` e clipping em tempo real contra `clip_region` e `Selection` (multi-dtype `RGBA`/`BGRA`/`GRAY`).
 - **Cache Incremental & Protocolo Cacheable (`LayerCache`):** Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras ($O(1)$), particionamento declarativo de efeitos estáticos vs dinâmicos via protocolo `Cacheable` (com eliminação de `DynamicEffect` e de inspeção por bytecode `dis`) e isolamento contextual seguro por `effective_region` em patches.
@@ -85,6 +86,7 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
 - **[docs/brush.md](docs/brush.md)** — Guia do motor puro de pincel (`Brush`, `BrushStroke`, `StrokePoint`, dinâmicas, `.gbr` e pintura em `Image`/`Mask`).
 - **[docs/effect.md](docs/effect.md)** — Sistema de efeitos e filtros (`Effect`, `BoundEffect`, `BlurFilter` e pós-processamento).
 - **[docs/style.md](docs/style.md)** — Guia de estilos de camada (`StrokeEffect`, `DropShadowEffect`, `OuterGlowEffect` e `StrokePosition`).
+- **[docs/adjustment.md](docs/adjustment.md)** — Guia dos 9 efeitos de ajuste de cor e tom (`anicrop.adjustment`).
 - **[docs/spatial.md](docs/spatial.md)** — Operações de geometria 2D e uso da classe `Region`.
 - **[docs/container.md](docs/container.md)** — Estrutura de `LayerStack`, `GroupLayer` e `NodeContainerProtocol`.
 - [docs/transform.md](docs/transform.md) — Matrizes 3x3, `Composer` mutável e intenções `Transform`.
@@ -335,6 +337,10 @@ Para detalhes de métodos, tipos de retorno e exemplos de uso de cada classe, co
 - **Formas Vetoriais e Gradientes (`anicrop.gradient`, `anicrop.shape`, `anicrop.shape_layer`):**
   - **`Gradient` (`Cacheable`):** Fábricas `linear`/`radial`, interpolação `float32`, `render(size, format, dtype)` e reuso direto em `EditShape.fill` e em `GradientOverlayEffect` (`source-atop` preservando alfa/formato/dtype).
   - **`EditShape` (`Cacheable`) & `ShapeLayer(AbstractLeafLayer)`:** 7 primitivas (`rect`, `rounded_rect`, `circle`, `ellipse`, `polygon`, `star`, `line`) com SDF analítico (`rect`/`rounded_rect`/`ellipse`/`line`) e superamostragem 2× AA (`polygon`/`star`), plugadas no pipeline via `_ShapeRenderEdit` (cache LRU + `get_lod(scale)` sem alterações em `render.py` ou `cache.py`), `ShapeGeometry`, `ShapeLayoutStrategy`, `ShapeContentStrategy`, `Document.add_shape`, `clone_shape_layer`/`clone_node`, `rasterize()` e Undo/Redo (`EditShape` e `Gradient` registrados em `ProxyRegistry`).
+
+- **Ajustes de Cor e Tom (`anicrop.adjustment`):**
+  - 9 efeitos puros `Cacheable` com `padding = (0, 0, 0, 0)`, multi-formato (`RGBA`/`BGRA`/`PRGBA`/`RGB`/`BGR`/`GRAY*`) e multi-dtype (`uint8`/`uint16`/`float32`): `BrightnessContrastEffect`, `ExposureEffect`, `HueSaturationEffect`, `LevelsEffect`, `CurvesEffect` (LUT PCHIP cúbica monotônica em NumPy puro), `ColorBalanceEffect`, `SharpenEffect` (Unsharp Mask escalável pela `matrix`), `InvertEffect` e `ThresholdEffect`.
+  - **`unpack_channels_float` / `pack_channels_float`** centralizados em `anicrop.color` e compartilhados entre `style.py` e `adjustment.py`.
 
 
 
