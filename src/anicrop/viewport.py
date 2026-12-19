@@ -98,6 +98,29 @@ class Viewport:
         x, y = self._region.top_left
         return mat_pivot(self.scale, self.size) @ mat_translation(-x, -y)
 
+    @property
+    def view_matrix(self) -> ndarray:
+        """Matriz homogênea 3x3 que projeta coordenadas do Canvas para a Viewport."""
+        return self.roi_matrix @ self.fit_matrix()
+
+    def canvas_to_screen(self, point: Point | tuple[float, float]) -> Point:
+        """Converte uma coordenada do espaço Canvas para o espaço de tela da Viewport."""
+        m = self.view_matrix
+        x, y = float(point[0]), float(point[1])
+        w = float(m[2, 0] * x + m[2, 1] * y + m[2, 2])
+        sx = float(m[0, 0] * x + m[0, 1] * y + m[0, 2]) / w
+        sy = float(m[1, 0] * x + m[1, 1] * y + m[1, 2]) / w
+        return Point(sx, sy)
+
+    def screen_to_canvas(self, point: Point | tuple[float, float]) -> Point:
+        """Converte uma coordenada de tela da Viewport para o espaço Canvas."""
+        m = mat_inverse(self.view_matrix)
+        x, y = float(point[0]), float(point[1])
+        w = float(m[2, 0] * x + m[2, 1] * y + m[2, 2])
+        cx = float(m[0, 0] * x + m[0, 1] * y + m[0, 2]) / w
+        cy = float(m[1, 0] * x + m[1, 1] * y + m[1, 2]) / w
+        return Point(cx, cy)
+
     def fit_matrix(self) -> ndarray:
         s = self._fit.sx
         scaled_w = self._canvas.size[0] * s

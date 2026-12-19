@@ -14,13 +14,14 @@ from anicrop.container import (
     LayerStack,
 )
 from anicrop.content import Content
-from anicrop.enums import BlendMode, ImageFormat, InterpMode, TextAlign
+from anicrop.enums import BlendMode, ImageFormat, InterpMode, PaintTarget, TextAlign
 from anicrop.history import GlobalHistory
 from anicrop.image import Image
 from anicrop.interfaces.io import AbstractImageIO, SaveOptions
 from anicrop.interfaces.text import AbstractTextRenderer
 from anicrop.layer import Layer
 from anicrop.layout import Layout
+from anicrop.paint import PaintSession
 from anicrop.reactive import HistoryProxy, get_registry_for_history
 from anicrop.render import CanvasRender, ViewportRender
 from anicrop.shape import EditShape
@@ -32,7 +33,9 @@ from anicrop.text_path import TextPath
 from anicrop.viewport import Viewport
 
 if TYPE_CHECKING:
+    from anicrop.brush import Brush
     from anicrop.interfaces.cache import AbstractLayerCache
+    from anicrop.selection import Selection
 
 LayerT = TypeVar("LayerT", bound=BaseLayer)
 
@@ -452,6 +455,40 @@ class Document:
         viewport.set_canvas(self.canvas)
         return self._viewport_render.render_scene(
             self.stack, viewport, format=format, interp=interp, cache=cache
+        )
+
+    def paint(
+        self,
+        layer_or_name: BaseLayer | str,
+        brush: Brush,
+        *,
+        selection: Selection | None = None,
+        viewport: Viewport | None = None,
+        target: PaintTarget = PaintTarget.LAYER,
+        blend_mode: BlendMode = BlendMode.NORMAL,
+        clip_to_layer: bool = True,
+        name: str = "Brush Stroke",
+        seed: int | None = None,
+    ) -> PaintSession:
+        """Inicia uma sessão interativa PaintSession vinculada ao Canvas e histórico do documento."""
+        layer = (
+            self[layer_or_name]
+            if isinstance(layer_or_name, str)
+            else layer_or_name
+        )
+        if viewport is not None:
+            viewport.set_canvas(self.canvas)
+        return PaintSession(
+            layer,
+            brush,
+            canvas=self.canvas,
+            viewport=viewport,
+            selection=selection,
+            target=target,
+            blend_mode=blend_mode,
+            clip_to_layer=clip_to_layer,
+            name=name,
+            seed=seed,
         )
 
     def export(

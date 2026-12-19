@@ -25,6 +25,7 @@ from .enums import (
     BlendMode,
     GradientKind,
     ImageFormat,
+    PaintTarget,
     ShapeKind,
     StrokePosition,
     TextAlign,
@@ -34,6 +35,7 @@ from .gradient import Gradient
 from .image import Image, get_memory_threshold, set_memory_threshold
 from .interfaces.cache import Cacheable
 from .layer import Layer
+from .paint import ClipContext, PaintSession
 from .render import CanvasRender, ViewportRender, transform_image
 from .scratch import ScratchBuffer
 from .selection import Selection
@@ -117,6 +119,9 @@ __all__ = [
     "Brush",
     "BrushStroke",
     "StrokePoint",
+    "ClipContext",
+    "PaintSession",
+    "PaintTarget",
     "Image",
     "Viewer",
     "BaseFrame",
