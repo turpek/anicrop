@@ -1,6 +1,7 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from .blend import _HAS_CY_BLEND
+from .brush import Brush, BrushStroke, StrokePoint
 from .cache import LayerCache
 from .canvas import Canvas
 from .color import _HAS_CY_COLOR
@@ -67,6 +68,9 @@ __all__ = [
     "GroupLayer",
     "ScratchBuffer",
     "Selection",
+    "Brush",
+    "BrushStroke",
+    "StrokePoint",
     "Image",
     "Viewer",
     "BaseFrame",
