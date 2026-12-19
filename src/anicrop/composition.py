@@ -21,6 +21,7 @@ from anicrop.image import Image
 from anicrop.layer import Layer
 from anicrop.mask import Mask
 from anicrop.render import CanvasRender
+from anicrop.shape_layer import ShapeLayer
 from anicrop.text_layer import TextLayer
 
 if TYPE_CHECKING:
@@ -134,6 +135,38 @@ def clone_text_layer(layer: TextLayer) -> TextLayer:
     return cloned
 
 
+def clone_shape_layer(layer: ShapeLayer) -> ShapeLayer:
+    """Creates a deep, decoupled copy of a ShapeLayer preserving EditShape, box mode, mask and effects."""
+    cloned_shape = copy.copy(layer.edit_shape)
+    if layer.is_auto_size:
+        cloned = ShapeLayer(
+            cloned_shape,
+            opacity=layer.opacity,
+            blend_mode=layer.blend_mode,
+            name=layer.name,
+            format=layer.format,
+        )
+        cloned.region = layer.region
+    else:
+        cloned = ShapeLayer(
+            cloned_shape,
+            region=layer.region,
+            opacity=layer.opacity,
+            blend_mode=layer.blend_mode,
+            name=layer.name,
+            format=layer.format,
+        )
+
+    cloned.visible = layer.visible
+    cloned.transform.copy_from(layer.transform)
+
+    if layer.mask is not None:
+        cloned._mask = _clone_mask(layer.mask)
+
+    _clone_effects(layer, cloned)
+    return cloned
+
+
 def clone_group(group: GroupLayer) -> GroupLayer:
     """Creates a deep, decoupled copy of a GroupLayer and its children."""
     cloned = GroupLayer(
@@ -150,6 +183,8 @@ def clone_group(group: GroupLayer) -> GroupLayer:
             cloned.append(clone_layer(child))
         elif isinstance(child, TextLayer):
             cloned.append(clone_text_layer(child))
+        elif isinstance(child, ShapeLayer):
+            cloned.append(clone_shape_layer(child))
         elif isinstance(child, GroupLayer):
             cloned.append(clone_group(child))
 
@@ -165,11 +200,13 @@ def clone_group(group: GroupLayer) -> GroupLayer:
 
 
 def clone_node(node: BaseLayer) -> BaseLayer:
-    """Polymorphically clones any graphical node (Layer, TextLayer or GroupLayer)."""
+    """Polymorphically clones any graphical node (Layer, TextLayer, ShapeLayer or GroupLayer)."""
     if isinstance(node, Layer):
         return clone_layer(node)
     elif isinstance(node, TextLayer):
         return clone_text_layer(node)
+    elif isinstance(node, ShapeLayer):
+        return clone_shape_layer(node)
     elif isinstance(node, GroupLayer):
         return clone_group(node)
     raise TypeError(f"Unsupported node type for cloning: {type(node).__name__}")

@@ -169,3 +169,24 @@ class AbstractTextLayer(AbstractLeafLayer):
     def rasterize(self, scale: float = 1.0, dtype: Any = None) -> Any:
         """Converte a camada de texto em uma Layer raster independente."""
         pass
+
+
+class AbstractShapeLayer(AbstractLeafLayer):
+    """Classe base abstrata para camadas de forma vetorial."""
+
+    @property
+    @abstractmethod
+    def edit_shape(self) -> Any:
+        """Objeto vetorial editável de forma geométrica."""
+        pass
+
+    @property
+    @abstractmethod
+    def is_auto_size(self) -> bool:
+        """Indica se a moldura acompanha automaticamente as dimensões naturais da forma."""
+        pass
+
+    @abstractmethod
+    def local_content_region(self) -> Region | None:
+        """Retorna os limites locais do conteúdo vetorial da forma."""
+        pass

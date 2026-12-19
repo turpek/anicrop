@@ -16,6 +16,7 @@ from anicrop.color import (
 )
 from anicrop.effect import Effect
 from anicrop.enums import ImageFormat, StrokePosition
+from anicrop.gradient import Gradient
 from anicrop.image import Image
 
 OffsetLike = tuple[float, float]
@@ -636,6 +637,89 @@ class OuterGlowEffect(Effect):
             opacity=self._opacity,
             knockout=self._knockout,
         )
+
+    def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
+        return None
+
+
+def _rgb_float_to_format(rgb_f32: np.ndarray, fmt: ImageFormat) -> np.ndarray:
+    """Converte um buffer RGB float32 [0, 1] (H, W, 3) para o espaço de canais de fmt."""
+    if fmt in (ImageFormat.BGRA, ImageFormat.BGR):
+        return rgb_f32[..., ::-1]
+    if fmt in (ImageFormat.GRAY, ImageFormat.GRAY_ALPHA):
+        luma = (
+            0.299 * rgb_f32[..., 0]
+            + 0.587 * rgb_f32[..., 1]
+            + 0.114 * rgb_f32[..., 2]
+        )
+        return luma[..., None]
+    if fmt in (ImageFormat.CMYK, ImageFormat.CMYK_ALPHA):
+        max_c = np.max(rgb_f32, axis=2)
+        k = 1.0 - max_c
+        denom = np.where(max_c > 1e-7, max_c, 1.0)
+        c = np.where(max_c > 1e-7, (1.0 - rgb_f32[..., 0] - k) / denom, 0.0)
+        m = np.where(max_c > 1e-7, (1.0 - rgb_f32[..., 1] - k) / denom, 0.0)
+        y = np.where(max_c > 1e-7, (1.0 - rgb_f32[..., 2] - k) / denom, 0.0)
+        return np.stack([c, m, y, k], axis=2).astype(np.float32)
+    return rgb_f32
+
+
+class GradientOverlayEffect(Effect):
+    """Sobrepõe um Gradient sobre a silhueta alfa da camada preservando formato e dtype."""
+
+    def __init__(
+        self,
+        gradient: Gradient,
+        opacity: float = 1.0,
+        visible: bool = True,
+        name: str = "GradientOverlayEffect",
+    ) -> None:
+        super().__init__(visible=visible, name=name)
+        self.gradient = gradient
+        self.opacity = opacity
+
+    @property
+    def gradient(self) -> Gradient:
+        return self._gradient
+
+    @gradient.setter
+    def gradient(self, value: Gradient) -> None:
+        if not isinstance(value, Gradient):
+            raise TypeError(f"Expected Gradient, got {type(value).__name__}")
+        self._gradient = value
+
+    @property
+    def opacity(self) -> float:
+        return self._opacity
+
+    @opacity.setter
+    def opacity(self, value: float) -> None:
+        self._opacity = float(np.clip(value, 0.0, 1.0))
+
+    def cache_state(self) -> dict[str, Any]:
+        """Retorna estado observável para invalidação automática no LayerCache."""
+        return {
+            "visible": self.visible,
+            "gradient": self._gradient.cache_state(),
+            "opacity": self._opacity,
+        }
+
+    def get_padding(
+        self, matrix: np.ndarray | None = None
+    ) -> tuple[int, int, int, int]:
+        return (0, 0, 0, 0)
+
+    def apply(self, image: Image, matrix: np.ndarray) -> Image:
+        """Aplica o gradiente em source-atop preservando o canal alfa original."""
+        if not self.visible or self._opacity <= 0.0:
+            return image
+
+        src_c, src_a = _unpack_image(image)
+        grad_rgb, grad_a = self._gradient.sample_rgba_float(image.width, image.height)
+        grad_c = _rgb_float_to_format(grad_rgb, image.format)
+        mix = np.clip(grad_a * self._opacity, 0.0, 1.0)[..., None]
+        out_c = src_c * (1.0 - mix) + grad_c * mix
+        return _pack_image(out_c, src_a, image.format, image.dtype)
 
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:
         return None

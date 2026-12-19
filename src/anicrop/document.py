@@ -23,6 +23,8 @@ from anicrop.layer import Layer
 from anicrop.layout import Layout
 from anicrop.reactive import HistoryProxy, get_registry_for_history
 from anicrop.render import CanvasRender, ViewportRender
+from anicrop.shape import EditShape
+from anicrop.shape_layer import ShapeLayer
 from anicrop.spatial import Region
 from anicrop.text import EditText
 from anicrop.text_layer import TextLayer
@@ -242,6 +244,28 @@ class Document:
         self._validate_unique_name(name)
         group = GroupLayer(name=name)
         return self.add(group)  # type: ignore[return-value]
+
+    def add_shape(
+        self,
+        shape: EditShape,
+        *,
+        name: str = "ShapeLayer",
+        region: Region | None = None,
+        opacity: float = 1.0,
+        blend_mode: BlendMode = BlendMode.NORMAL,
+        format: ImageFormat = ImageFormat.RGBA,
+    ) -> ShapeLayer:
+        """Cria e adiciona uma nova camada vetorial (ShapeLayer) na pilha do Documento."""
+        self._validate_unique_name(name)
+        layer = ShapeLayer(
+            shape,
+            region=region,
+            opacity=opacity,
+            blend_mode=blend_mode,
+            name=name,
+            format=format,
+        )
+        return self.add(layer)
 
     def add_text(
         self,

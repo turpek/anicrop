@@ -8,6 +8,7 @@ from anicrop.interfaces.layer import (
     AbstractBaseLayer,
     AbstractLayer,
     AbstractLeafLayer,
+    AbstractShapeLayer,
     AbstractTextLayer,
 )
 from anicrop.interfaces.layout import LayoutStrategy
@@ -23,6 +24,7 @@ __all__ = [
     "AbstractLayerCache",
     "AbstractLeafLayer",
     "AbstractScratchBuffer",
+    "AbstractShapeLayer",
     "AbstractTextLayer",
     "AbstractTextRenderer",
     "Cacheable",

@@ -10,17 +10,32 @@ from .container import GroupLayer
 from .document import Document
 from .edit_layer import CropEditLayer, EditLayer, EditStack
 from .effect import BoundEffect, Effect, EffectStack
-from .enums import BlendMode, ImageFormat, StrokePosition, TextAlign
+from .enums import (
+    BlendMode,
+    GradientKind,
+    ImageFormat,
+    ShapeKind,
+    StrokePosition,
+    TextAlign,
+)
 from .frame import BaseFrame, CanvasFrame, ViewportFrame
+from .gradient import Gradient
 from .image import Image, get_memory_threshold, set_memory_threshold
 from .interfaces.cache import Cacheable
 from .layer import Layer
 from .render import CanvasRender, ViewportRender, transform_image
 from .scratch import ScratchBuffer
 from .selection import Selection
+from .shape import EditShape
+from .shape_layer import ShapeLayer
 from .spatial import Point, Region, Span
 from .stack import NamedStack
-from .style import DropShadowEffect, OuterGlowEffect, StrokeEffect
+from .style import (
+    DropShadowEffect,
+    GradientOverlayEffect,
+    OuterGlowEffect,
+    StrokeEffect,
+)
 from .text import EditText
 from .text_layer import TextLayer
 from .text_path import ArcPath, BezierPath, TextPath, WavePath
@@ -47,10 +62,16 @@ __all__ = [
     "BlendMode",
     "ImageFormat",
     "TextAlign",
+    "GradientKind",
+    "ShapeKind",
+    "Gradient",
+    "EditShape",
+    "ShapeLayer",
     "StrokePosition",
     "StrokeEffect",
     "DropShadowEffect",
     "OuterGlowEffect",
+    "GradientOverlayEffect",
     "EditText",
     "TextPath",
     "ArcPath",
