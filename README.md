@@ -18,6 +18,7 @@ Projetado com rigor matemático e precisão geométrica, o motor utiliza uma ár
 - ⚡ **I/O Modular:** Decodificação e subamostragem direta (*shrink-on-load*) nativa em C/SIMD via `PyvipsBackend` com fallback transparente para `OpenCVBackend`.
 - 💾 **Backend Híbrido & LOD:** Chaveamento transparente de buffers para memória virtual em disco (`np.memmap` / `MMapBuffer`) em imagens de altíssima resolução com pirâmide de nível de detalhe (*Level of Detail*).
 - 🎭 **Máscaras e Filtros Anisotrópicos:** Efeitos ancorados à matriz da camada (`BoundEffect`), filtros Gaussianos com fusão de tensores de covariância 2D (`BlurFilter`) e máscaras atômicas.
+- ✂️ **Seleções Puras (`Selection`):** Máscaras de seleção geométricas (`rect`, `ellipse`, `lasso`) e por pixels (`from_alpha`, `from_magic_wand`, `from_color_range`) com álgebra booleana (`|`, `&`, `-`, `^`), *feather*, expansão/contração, contornos para UI e operações multi-dtype sobre `Image` (`extract`, `erase`, `fill`).
 - ⚡ **Cache Incremental & Protocolo Cacheable:** Otimização para renderização contínua e interativa via `LayerCache`. Reutilização afim de buffers pré-assados (`baked_warp`) em translações puras, particionamento declarativo via protocolo `Cacheable` (com execução incremental de efeitos dinâmicos a cada frame) e ativação contextual segura por `effective_region` em patches.
 - 🔄 **Organização Fluida da Pilha:** Métodos declarativos no contêiner (`move_relative`, `move_to_front`, `move_to_back`, `swap`, `reverse`).
 - 👁️ **Pipeline de Renderização & Visualizador:** `CanvasRender` para exportações em alta resolução, `ViewportRender` para previews interativos e visualizador OpenCV `Viewer`.
@@ -121,6 +122,10 @@ A estrutura de cena adota o padrão *Composite*, tratando nós individuais e con
 
 ### Transformações Matriciais (`layer.transform`)
 - `layer.transform.rotate(angle).scale(sx, sy).skew(ax, ay).perspective(corners).translate(dx, dy)`: Encadeamento fluente sobre matrizes 3x3 em `float64`, com detecção automática de `WarpMode.PERSPECTIVE` no renderizador.
+
+### Seleções Puras (`Selection`)
+- `Selection.rect(...)` / `.ellipse(...)` / `.lasso(...)` / `.from_alpha(...)` / `.from_magic_wand(...)` / `.from_color_range(...)`: Construção geométrica ou por cor/alfa diretamente sobre `Image` e `Region`.
+- `(sel_a | sel_b).feather(4.0).extract(img)` / `.erase(img)` / `.fill(color)`: Álgebra booleana, suavização/morfologia, `contours()` para UI e aplicação multi-dtype sem acoplamento ao pipeline de renderização.
 
 ### Disposição Espacial e Moldura (`layer.layout` / `doc.layout`)
 Opera exclusivamente sobre a moldura lógica e o alinhamento de nós no Espaço Global sem alterar pixels:
