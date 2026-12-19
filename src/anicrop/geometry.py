@@ -18,6 +18,7 @@ from anicrop.transform import (
 
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer, GroupLayer
+    from anicrop.shape_layer import ShapeLayer
     from anicrop.text_layer import TextLayer
 
 
@@ -224,6 +225,27 @@ class TextGeometry(GeometryStrategy):
 
     def _compute_region(self) -> Region:
         w, h = self._base._measure_natural()
+        return Region.from_rect(self._region.x.start, self._region.y.start, w, h)
+
+    def _compute_global_region(self) -> Region:
+        rect = calculate_new_rect(self.matrix, self.region.size)
+        return Region.from_rect(*rect)
+
+
+class ShapeGeometry(GeometryStrategy):
+    """Estratégia geométrica auto-size para ShapeLayer que acompanha o tamanho de EditShape."""
+
+    def __init__(self, base: ShapeLayer, region: Region):
+        super().__init__()
+        self._base = base
+        self._region = region
+
+    def _compute_matrix(self) -> ndarray:
+        base = self._base
+        return base.parent.matrix @ mat_position(self.region) @ base.transform.matrix
+
+    def _compute_region(self) -> Region:
+        w, h = self._base.edit_shape.size
         return Region.from_rect(self._region.x.start, self._region.y.start, w, h)
 
     def _compute_global_region(self) -> Region:

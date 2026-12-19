@@ -52,6 +52,24 @@ class StrokePosition(StrEnum):
     CENTER = "center"
 
 
+class GradientKind(StrEnum):
+    """Tipo geométrico de gradiente."""
+
+    LINEAR = "linear"
+    RADIAL = "radial"
+
+
+class ShapeKind(StrEnum):
+    """Primitiva geométrica vetorial suportada por EditShape."""
+
+    RECT = "rect"
+    ROUNDED_RECT = "rounded_rect"
+    ELLIPSE = "ellipse"
+    POLYGON = "polygon"
+    STAR = "star"
+    LINE = "line"
+
+
 class InterpMode(Enum):
     """Opções de interpolação do OpenCV para o motor de renderização."""
 
