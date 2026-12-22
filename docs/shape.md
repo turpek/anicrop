@@ -1,6 +1,6 @@
 # Guia de Formas Vetoriais e Gradientes (`anicrop.shape` / `anicrop.shape_layer` / `anicrop.gradient`)
 
-O `anicrop` oferece camadas vetoriais editáveis (`ShapeLayer` + `EditShape`) e gradientes reutilizáveis (`Gradient`) seguindo exatamente o mesmo padrão arquitetural de `TextLayer` + `EditText`: **zero ramificação em `render.py` ou `cache.py`**, nitidez vetorial infinita sob zoom de câmera e suporte nativo a `Layout`, `Content`, `EffectStack`, `LayerCache` e Undo/Redo.
+O `anicrop` oferece camadas vetoriais editáveis (`ShapeLayer` + `EditShape`) e gradientes reutilizáveis (`Gradient`) seguindo exatamente o mesmo padrão arquitetural de `TextLayer` + `EditText`: **zero ramificação em `render.py` ou `cache.py`**, nitidez vetorial sob zoom de câmera (`[0.1, 8.0]`) e suporte nativo a `Layout`, `Content`, `EffectStack`, `LayerCache` e Undo/Redo.
 
 ---
 
@@ -74,7 +74,7 @@ Regras:
   - `EffectStack` (`StrokeEffect`, `DropShadowEffect`, `OuterGlowEffect`, `GradientOverlayEffect`, `BlurFilter`)
   - `LayerCache` (invalidação automática ao mutar `edit_shape` ou `Gradient`)
   - `Undo/Redo` automático (`EditShape` e `Gradient` registrados em `ProxyRegistry`)
-  - Clonagem isolada (`clone_shape_layer` / `clone_node`) e rasterização (`layer.rasterize(scale=1.0) -> Layer`).
+  - Clonagem isolada (`clone_shape_layer` / `clone_node`) e rasterização (`layer.rasterize(scale=1.0, dtype=None) -> Layer`).
 
 ```python
 import anicrop as ac

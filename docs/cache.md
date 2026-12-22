@@ -165,7 +165,7 @@ Para garantir gerenciamento atômico e rastreabilidade total de modificações:
 
 - As coleções internas de edições (`Layer._edits`) e de efeitos (`BaseLayer._effects`) são encapsuladas respectivamente por `EditStack` e `EffectStack` (subclasses de `NamedStack[T]`).
 - A propriedade pública `layer.edits` expõe canonicamente `EditStack`, e `layer.effects` expõe canonicamente `EffectStack`.
-- O contêiner provê acesso de alta performance sem alocações supérfluas a cada frame, com suporte nativo a indexação por índice (`int`), nome (`str`) e fatiamento (`slice`), além de integração total com o sistema de proxies reativos (`ProxyNamedStack`).
+- O contêiner provê acesso de alta performance sem alocações supérfluas a cada frame, com suporte nativo a indexação por índice (`int`), nome (`str`) e fatiamento (`slice`), além de integração total com o sistema de proxies reativos (`CollectionProxy`).
 
 ---
 

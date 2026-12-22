@@ -180,10 +180,10 @@ layer.effects.clear()             # Limpa todos os efeitos
 
 ### Reatividade e Histórico (Undo/Redo):
 Em documentos reativos (`Document(..., history=True)`):
-* `layer.effects` entrega uma instância de `ProxyEffectStack`.
-* Acesso a itens (`layer.effects[0]`, `layer.effects["MainBlur"]`, ou iteração) entrega instâncias de `ProxyEffect`.
-* Toda operação de coleção (`add`, `remove`, `swap`, `move`, `pop`, `clear`) é capturada por `EffectStackCommand` e suporta Undo/Redo atômico.
-* Mutações diretas em propriedades de efeitos (`effect.visible = False` ou `blur.radius_x = 12.0`) são interceptadas por `AdaptiveCommand`, registrando deltas $O(1)$ reversíveis no histórico.
+* `layer.effects` entrega uma instância de `CollectionProxy` (gerada dinamicamente via `ProxyRegistry`).
+* Acesso a itens (`layer.effects[0]`, `layer.effects["MainBlur"]`, ou iteração) entrega instâncias de `HistoryProxy`.
+* Toda operação de coleção (`add`, `remove`, `swap`, `move`, `pop`, `clear`) é capturada por `CollectionCommand` e suporta Undo/Redo atômico.
+* Mutações diretas em propriedades de efeitos (`effect.visible = False` ou `blur.radius_x = 12.0`) são interceptadas por `AttrCommand`, registrando deltas $O(1)$ reversíveis no histórico.
 
 ---
 

@@ -33,7 +33,7 @@ O módulo `anicrop.brush` implementa um motor puro de pincel (`Brush`, `BrushStr
 
 ### Importação e Serialização
 - `Brush.from_gbr(path, *, color=..., opacity=..., flow=..., radius=None, spacing=None, **kwargs) -> Brush`: parser puro de arquivos **GIMP Brush v2 (`.gbr`)** em `GRAY` (1 bpp) e `RGBA` (4 bpp), sem dependências externas.
-- `brush.to_dict() -> dict[str, Any]` e `Brush.from_dict(data, *, tip=None) -> Brush`: serialização compatível com JSON.
+- `brush.to_dict() -> dict[str, Any]` e `Brush.from_dict(data, *, tip=None) -> Brush`: serialização compatível com JSON; `to_dict()` inclui `"has_tip"` e `from_dict()` levanta `ValueError` caso `has_tip=True` seja desserializado sem fornecer `tip`.
 
 ```python
 import anicrop as ac
@@ -101,12 +101,12 @@ O módulo `anicrop.paint` fornece as Peças 1 (`ClipContext`) e 3 (`PaintSession
 
 - **`PaintTarget`** (`LAYER` | `MASK`): define se a sessão cria um `EditLayer` nos pixels da camada ou pinta diretamente no buffer da `Mask` (disponível também em `ShapeLayer`, `TextLayer` e `GroupLayer` que possuam máscara).
 - **`ClipContext.from_layer(layer, *, target, canvas, selection, clip_to_layer)`**:
-  - Em `PaintTarget.LAYER`: intersecta `layer.global_region` (e ancestrais `GroupLayer` com `clips_children=True`), `canvas.region` e `selection`; quando a camada possui rotação/escala/cisalhamento (`has_distortion`), recorta exatamente pelo polígono projetado (`Selection.lasso`).
+  - Em `PaintTarget.LAYER`: intersecta `layer.global_region` (e ancestrais `GroupLayer` com `clips_children=True`), `canvas.region` e `selection`; quando a camada ou um grupo ancestral com `clips_children=True` possui rotação/escala/cisalhamento (`has_distortion`), recorta exatamente pelo polígono projetado (`Selection.lasso`).
   - Em `PaintTarget.MASK`: calcula `to_canvas` / `to_stroke` e `brush_scale`, intersecta com os limites da máscara e reprojeta `selection`/`canvas` para o espaço local da máscara.
 - **Mapeamento `Viewport`**: `Viewport.view_matrix`, `canvas_to_screen(pt)` e `screen_to_canvas(pt)` traduzem automaticamente eventos de tela em coordenadas de Canvas e projetam o `dirty_rect` retornado para `ViewportRender.render_patch`.
 - **Preview ao vivo (`_LiveStrokeEdit`)**: durante `begin`/`move`, um `EditLayer` efêmero com `cache_state()` versionado é anexado diretamente ao alvo bruto (fora do `HistoryProxy`), atualizando o `LayerCache` somente daquela camada e expandindo o `dirty_rect` pelo padding dos efeitos ativos (e grupos ancestrais).
 - **Entrega atômica (`commit` / `cancel`)**:
-  - `commit()`: remove o preview efêmero e grava **1 único comando** no `GlobalHistory` (`add_edit` em `LAYER`, ou restauração pré-traço + escrita via `ProxyMask` gerando 1 `SliceCommand` em `MASK`).
+  - `commit()`: remove o preview efêmero e grava **1 único comando** no `GlobalHistory` (`add_edit` em `LAYER` retornando `EditLayer`, ou restauração pré-traço + escrita via `HistoryProxy` da máscara gerando 1 `SliceCommand` em `MASK` e retornando o `dirty_rect` no mesmo espaço de saída — Canvas ou Viewport — de `begin()`/`move()`).
   - `cancel()` / saída de `with doc.paint(...)`: descarta o preview (ou restaura os pixels originais da máscara) com **zero efeitos colaterais** e **0** entradas no histórico.
   - Em `PaintTarget.MASK`, a mistura é sempre calculada sobre o snapshot original do traço, garantindo opacidade uniforme mesmo ao passar ida e volta sobre o mesmo ponto.
 

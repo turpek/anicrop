@@ -13,13 +13,13 @@ Por serem `Effect`s puros, funcionam de forma idêntica em **`Layer`**, **`TextL
 
 ## 1. Integração com o Pipeline
 
-- **Cache Incremental (`LayerCache`):** os 3 estilos implementam `cache_state()`. Quando estáticos, o resultado pós-estilo é assado em `baked_effects` e só é recalculado se algum parâmetro, geometria ou escala mudar.
-- **Histórico & Undo/Redo (`Document(..., history=True)`):** mutar propriedades (`stroke.width = 8`, `shadow.offset = (12, 10)`, `glow.color = (...)`) gera deltas reversíveis automaticamente via `ProxyEffect`.
+- **Cache Incremental (`LayerCache`):** os 4 estilos implementam `cache_state()`. Quando estáticos, o resultado pós-estilo é assado em `baked_effects` e só é recalculado se algum parâmetro, geometria ou escala mudar.
+- **Histórico & Undo/Redo (`Document(..., history=True)`):** mutar propriedades (`stroke.width = 8`, `shadow.offset = (12, 10)`, `glow.color = (...)`) gera deltas reversíveis automaticamente via `HistoryProxy` (`ProxyRegistry`).
 - **Padding Sensível à Matriz e Soma em Pilha:**
-  - `Effect.get_padding(matrix=None)` escala/rotaciona a margem conforme a matriz ativa (`CanvasFrame`, `ViewportFrame` ou `BoundEffect` com `matrix @ self.matrix`).
+  - `Effect.get_padding(matrix=None)` escala/rotaciona a margem conforme a matriz ativa (`CanvasFrame`, `ViewportFrame` ou `BoundEffect` com `matrix @ self.matrix`, usando `self.matrix` quando `matrix=None`).
   - `EffectStack.get_padding(matrix=None)` **soma** os paddings dos efeitos visíveis (evitando corte quando um `DropShadowEffect` envolve um `StrokeEffect`).
   - `CacheEffect` rastreia apenas os efeitos já substituídos por `baked_effects` (`padding_effects`), evitando contagem em dobro.
-- **Multi-Formato e Multi-Dtype:** cálculos executados internamente em `float32` normalizado `[0, 1]` (*straight alpha*), preservando formato de entrada (`RGBA`, `BGRA`, `PRGBA`, `GRAY_ALPHA`, `RGB` em `StrokePosition.INSIDE`, `CMYK*`) e dtype (`uint8`, `uint16`, `float32`).
+- **Multi-Formato e Multi-Dtype:** cálculos executados internamente em `float32` normalizado `[0, 1]` (*straight alpha*), preservando dtype (`uint8`, `uint16`, `float32`) e formato de entrada (`RGBA`, `BGRA`, `PRGBA`, `GRAY_ALPHA`). `StrokePosition.INSIDE` e `GradientOverlayEffect` preservam formatos opacos (`RGB`/`BGR`/`GRAY`); `StrokePosition.OUTSIDE`/`CENTER`, `DropShadowEffect` e `OuterGlowEffect` promovem formatos sem alfa via `.with_alpha`.
 - **Normalização e Conversão Escalar de Cores:** reutilizam `normalize_color_rgba` e `color_rgba_to_format_float` centralizados em `anicrop.color` (sem alocar buffers completos para converter apenas a cor do estilo).
 
 ---

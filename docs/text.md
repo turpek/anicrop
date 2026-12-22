@@ -57,7 +57,7 @@ titulo = doc.add_text("Anicrop", name="titulo", font_size=48, bold=True)
 
 ### Modo Dual: Auto-Size (`TextGeometry`) vs Caixa Fixa
 1. **Auto-Size (padrão):** `layer.is_auto_size == True`. A `region` acompanha automaticamente o tamanho medido de `EditText`. Translações puras (`layer.region += (dx, dy)`, `layer.x = ...`, `layout.align`, `layout.pin`) preservam o Auto-Size e mantêm a origem movida ao editar o texto.
-2. **Caixa Fixa (`LayerGeometry` / `FitGeometry`):** Passar `region`/`size` no construtor, atribuir `layer.region` com novo tamanho, chamar `layout.resize_bounds(...)`, `layout.fit(...)` ou `content.crop(...)` quebra o Auto-Size (`layer.is_auto_size == False`). A largura da moldura passa a guiar o *word-wrap* automático e o texto excedente é recortado nos limites da caixa.
+2. **Caixa Fixa (`LayerGeometry` / `FitGeometry`):** Passar `region`/`size` no construtor, atribuir `layer.region` com novo tamanho, chamar `layout.resize_bounds(...)`, `layout.fit(...)` ou `content.crop(...)` quebra o Auto-Size (`layer.is_auto_size == False`). A largura da moldura passa a guiar o *word-wrap* automático (com largura de saída padronizada igual a `max_width` tanto no `PyvipsTextRenderer` quanto no `OpenCVTextRenderer` para todos os alinhamentos) e o texto excedente é recortado nos limites da caixa.
 3. **Ajuste e Restauração:**
    - `layer.layout.fit_content()`: ajusta a caixa fixa à altura/largura efetiva do texto quebrado.
    - `layer.layout.fit_content(auto_size=True)`: restaura `TextGeometry` (volta ao modo Auto-Size).
@@ -105,8 +105,9 @@ selo.edit_text.path = ac.WavePath(amplitude=18.0, wavelength=160.0)
 
 ## 5. Motores de Texto (`AbstractTextRenderer`)
 
-- **`PyvipsTextRenderer`** (`"vips"` / `"pyvips"`, padrão quando `libvips` está disponível): renderização nativa em C via Pango + Cairo com Straight Alpha RGBA, escape HTML seguro, alinhamento de linha de base via `yoffset` e cache LRU de medições.
-- **`OpenCVTextRenderer`** (`"opencv"`, fallback portátil): renderização via OpenCV com word-wrap, alinhamento, sublinhado, tachado, multi-dtype e `TextPath`.
+- **`PyvipsTextRenderer`** (`"vips"` / `"pyvips"`, padrão quando `libvips` está disponível): renderização nativa em C via Pango + Cairo com Straight Alpha RGBA, escape HTML seguro, `letter_spacing` escalável com o zoom, alinhamento de linha de base via `yoffset` e cache LRU de medições.
+- **`OpenCVTextRenderer`** (`"opencv"`, fallback portátil): renderização via OpenCV (fontes vetoriais Hershey — conjunto ASCII; ignora `font`, `font_file` e `letter_spacing` no modo plano) com word-wrap, alinhamento, sublinhado, tachado, multi-dtype e `TextPath`.
+- **Observação sobre `TextPath`:** no modo caminho, quebras de linha (`\n`) são convertidas em espaço e `max_width`, `line_spacing`, `underline` e `strikethrough` não se aplicam.
 
 Seleção global ou pontual:
 ```python
