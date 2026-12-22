@@ -19,7 +19,7 @@ from anicrop.transform import calculate_new_rect
 
 if TYPE_CHECKING:
     from anicrop.edit_layer import EditLayer
-    from anicrop.enums import ImageFormat
+    from anicrop.enums import ImageFormat, InterpMode
     from anicrop.frame import SurfaceProtocol
     from anicrop.image import Image
 
@@ -144,7 +144,9 @@ def _compute_surface_key(
 
 
 def _compute_render_key(
-    layer: AbstractLeafLayer, surface: SurfaceProtocol | None
+    layer: AbstractLeafLayer,
+    surface: SurfaceProtocol | None,
+    interp: InterpMode | None = None,
 ) -> RenderKey:
     """Calcula a assinatura completa de saída/geometria que governa o baked_warp."""
     view_scale, clip_size = _compute_surface_key(layer, surface)
@@ -157,6 +159,7 @@ def _compute_render_key(
         layer.effects.get_padding(padding_matrix),
         view_scale,
         clip_size,
+        interp,
     )
 
 
@@ -176,6 +179,7 @@ class LayerFrameState:
         self.baked_dtype: np.dtype | None = None
         self.baked_frame_size: Point | None = None
         self.baked_frame_offset: Region | None = None
+        self.baked_interp: InterpMode | None = None
         self.baked_render_key: RenderKey | None = None
 
         self.baked_edits_snapshot: tuple[tuple[ref[EditLayer], dict[str, Any]], ...] = ()
@@ -203,6 +207,7 @@ class LayerFrameState:
             self.owns_baked_warp = True
             self.baked_edits_snapshot = ()
             self.baked_mask_snapshot = None
+            self.baked_interp = None
             self.baked_render_key = None
 
 
@@ -395,6 +400,7 @@ class CacheEffect(Effect):
             self.status.baked_dtype = image.dtype
             self.status.baked_frame_size = self.layer.global_region.size
             self.status.baked_frame_offset = self.layer.control._offset
+            self.status.baked_interp = self.render_key[-1]
             self.status.baked_render_key = self.render_key
             if self.status.baked_warp is not None:
                 self.status.baked_edits_snapshot = tuple(
@@ -455,13 +461,15 @@ def _build_cached_view(
     layer: AbstractLeafLayer,
     status: LayerFrameState,
     surface: SurfaceProtocol | None = None,
+    interp: InterpMode | None = None,
 ) -> CachedLayerView:
     """Constrói uma CachedLayerView isolada para a camada sem mutar a Layer real."""
     view_bg_calls = [0]
-    render_key = _compute_render_key(layer, surface)
     curr_2x2_bytes = _matrix_distortion_bytes(layer.matrix)
 
     with status._lock:
+        effective_interp = interp if interp is not None else status.baked_interp
+        render_key = _compute_render_key(layer, surface, interp=effective_interp)
         status.background_calls = 0
 
         # 1. Distorção 2x2 e assinatura de saída (size, offset, format, dtype, viewport zoom, clip)
@@ -713,6 +721,7 @@ class LayerCache(AbstractLayerCache):
         target: BaseLayer | Container | Sequence[BaseLayer],
         effective_region: Region | None = None,
         surface: SurfaceProtocol | None = None,
+        interp: InterpMode | None = None,
     ) -> Any:
         """Retorna view/sequência cacheada para Layer, GroupLayer, Container ou Sequence."""
         with self._lock:
@@ -729,12 +738,16 @@ class LayerCache(AbstractLayerCache):
                         return target
                 status = self._states[raw]
                 with status._lock:
-                    return _build_cached_view(raw, status, surface=surface)
+                    return _build_cached_view(
+                        raw, status, surface=surface, interp=interp
+                    )
 
             if isinstance(raw, GroupLayer):
                 children = list(raw)
                 wrapped = [
-                    self.wrap(child, effective_region, surface=surface)
+                    self.wrap(
+                        child, effective_region, surface=surface, interp=interp
+                    )
                     for child in children
                 ]
                 if all(w is c for w, c in zip(wrapped, children)):
@@ -746,7 +759,10 @@ class LayerCache(AbstractLayerCache):
             ):
                 items = list(raw)
                 wrapped = [
-                    self.wrap(item, effective_region, surface=surface) for item in items
+                    self.wrap(
+                        item, effective_region, surface=surface, interp=interp
+                    )
+                    for item in items
                 ]
                 if all(w is c for w, c in zip(wrapped, items)):
                     return target
@@ -758,6 +774,7 @@ class LayerCache(AbstractLayerCache):
         self,
         layer: AbstractLeafLayer,
         surface: SurfaceProtocol | None = None,
+        interp: InterpMode | None = None,
     ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         with self._lock:
@@ -788,11 +805,22 @@ class LayerCache(AbstractLayerCache):
                 ):
                     return True
                 if (
-                    surface is not None
-                    and status.baked_render_key is not None
-                    and _compute_render_key(target, surface) != status.baked_render_key
+                    interp is not None
+                    and status.baked_interp is not None
+                    and interp != status.baked_interp
                 ):
                     return True
+                if surface is not None and status.baked_render_key is not None:
+                    effective_interp = (
+                        interp if interp is not None else status.baked_interp
+                    )
+                    if (
+                        _compute_render_key(
+                            target, surface, interp=effective_interp
+                        )
+                        != status.baked_render_key
+                    ):
+                        return True
                 if len(target.edits) != len(status.baked_edits_snapshot):
                     return True
                 for (saved_ref, saved_state), current in zip(

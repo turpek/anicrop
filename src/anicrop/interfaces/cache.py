@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer, Container
+    from anicrop.enums import InterpMode
     from anicrop.frame import SurfaceProtocol
     from anicrop.interfaces.layer import AbstractLeafLayer
     from anicrop.spatial import Region
@@ -32,6 +33,7 @@ class AbstractLayerCache(ABC):
         target: BaseLayer | Container | Sequence[BaseLayer],
         effective_region: Region | None = None,
         surface: SurfaceProtocol | None = None,
+        interp: InterpMode | None = None,
     ) -> Any:
         """Retorna view/sequência cacheada na entrada da renderização sem mutar os nós originais."""
         pass
@@ -41,6 +43,7 @@ class AbstractLayerCache(ABC):
         self,
         layer: AbstractLeafLayer,
         surface: SurfaceProtocol | None = None,
+        interp: InterpMode | None = None,
     ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         pass

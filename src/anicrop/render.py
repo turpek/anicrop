@@ -797,9 +797,13 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             if cache is None:
                 render_nodes = container
             elif effective_region is not None:
-                render_nodes = cache.wrap(container, effective_region, surface=surface)
+                render_nodes = cache.wrap(
+                    container, effective_region, surface=surface, interp=interp
+                )
             else:
-                render_nodes = cache.wrap(container, surface=surface)
+                render_nodes = cache.wrap(
+                    container, surface=surface, interp=interp
+                )
             traverser = SceneTraverser(
                 self,
                 surface,
@@ -913,7 +917,9 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
 
         if isinstance(layer, GroupLayer):
             with freeze_geometry([layer]):
-                render_node = cache.wrap(layer) if cache is not None else layer
+                render_node = (
+                    cache.wrap(layer, interp=interp) if cache is not None else layer
+                )
                 traverser = SceneTraverser(
                     self,
                     Canvas(roi),
@@ -931,7 +937,9 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
 
         with freeze_geometry([layer]):
             frame = CanvasFrame(layer, Canvas(roi), local=local)
-            render_target = cache.wrap(layer) if cache is not None else layer
+            render_target = (
+                cache.wrap(layer, interp=interp) if cache is not None else layer
+            )
             return self.render_area(render_target, frame, interp=interp)
 
     def render_container(
