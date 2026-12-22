@@ -28,6 +28,7 @@ from anicrop.layout import anchor_point
 from anicrop.text import (
     OpenCVTextRenderer,
     PyvipsTextRenderer,
+    _pad_glyph_straight_alpha,
     get_default_text_renderer,
     get_text_renderer,
     set_default_text_renderer,
@@ -714,3 +715,53 @@ def test_reactive_history_text_layer_layout_and_content_undo_redo():
     doc.history.undo()
     assert text.mask is None
     assert text.region.size == (150.0, 90.0)
+
+
+def test_edit_text_is_hashable():
+    """Valida que EditText implementa __hash__ consistente com __eq__."""
+    e1 = EditText("Hello", font_size=24.0, letter_spacing=3.0)
+    e2 = EditText("Hello", font_size=24.0, letter_spacing=3.0)
+
+    assert e1 == e2
+    assert hash(e1) == hash(e2)
+    assert len({e1, e2}) == 1
+    assert (e1 == object()) is False
+
+
+def test_pyvips_letter_spacing_scales_proportionally_with_scale():
+    """Valida que letter_spacing no PyvipsTextRenderer acompanha o fator de escala."""
+    renderer = get_text_renderer("vips")
+    et = EditText("ABCD", font_size=24.0, letter_spacing=20.0)
+
+    img_1x = renderer.render(et, scale=1.0)
+    img_2x = renderer.render(et, scale=2.0)
+
+    assert img_2x.width / img_1x.width == pytest.approx(2.0, abs=0.15)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((0, 0, 4), id="empty_0x0"),
+        pytest.param((0, 5, 4), id="empty_0x5"),
+        pytest.param((5, 0, 4), id="empty_5x0"),
+    ],
+)
+def test_pad_glyph_straight_alpha_handles_zero_dimension(shape: tuple[int, int, int]):
+    """Valida que _pad_glyph_straight_alpha trata glifos de dimensao zero sem erro de broadcast."""
+    src = np.zeros(shape, dtype=np.uint8)
+    out = _pad_glyph_straight_alpha(src, pad=2)
+
+    assert out.shape == (shape[0] + 4, shape[1] + 4, 4)
+    assert np.all(out == 0)
+
+
+def test_text_render_edit_initializes_base_edit_layer_and_readonly_identity():
+    """Valida que _TextRenderEdit inicializa EditLayer via super() e protege matriz identidade."""
+    layer = TextLayer("Hello", font_size=24)
+    edit = layer.edits[0]
+
+    assert hasattr(edit, "_matrix")
+    assert hasattr(edit, "_region")
+    assert hasattr(edit, "_lod_cache")
+    assert edit.local_matrix.flags.writeable is False

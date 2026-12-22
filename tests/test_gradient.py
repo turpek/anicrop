@@ -217,3 +217,13 @@ def test_gradient_sample_rgba_float_roi_matches_full_slice(grad: Gradient):
 
     np.testing.assert_array_equal(roi_rgb, full_rgb[15:45, 25:65])
     np.testing.assert_array_equal(roi_a, full_a[15:45, 25:65])
+
+
+def test_gradient_is_hashable():
+    """Valida que Gradient implementa __hash__ consistente com __eq__."""
+    g1 = Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=45.0)
+    g2 = Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=45.0)
+
+    assert g1 == g2
+    assert hash(g1) == hash(g2)
+    assert len({g1, g2}) == 1

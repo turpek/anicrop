@@ -236,3 +236,25 @@ def test_reactive_history_text_path_undo_redo():
 
     doc.history.redo()
     assert text.edit_text.path == arc
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        pytest.param(lambda: ArcPath(radius=100.0, start_angle=-90.0), id="arc"),
+        pytest.param(lambda: WavePath(amplitude=15.0, wavelength=80.0), id="wave"),
+        pytest.param(
+            lambda: BezierPath([(0.0, 0.0), (50.0, -40.0), (100.0, 0.0)]),
+            id="bezier",
+        ),
+    ],
+)
+def test_text_path_is_hashable_and_rejects_unrelated_type(factory):
+    """Valida que subclasses de TextPath sao hashable e comparam False com tipos nao relacionados."""
+    p1 = factory()
+    p2 = factory()
+
+    assert p1 == p2
+    assert hash(p1) == hash(p2)
+    assert len({p1, p2}) == 1
+    assert (p1 == object()) is False

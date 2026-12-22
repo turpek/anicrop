@@ -450,3 +450,19 @@ def test_brush_to_dict_and_from_dict_json_round_trip():
     payload = json.loads(json.dumps(orig.to_dict()))
     restored = Brush.from_dict(payload)
     assert restored == orig
+
+
+def test_brush_is_hashable_and_distinguishes_tip_shape():
+    """Valida que Brush e hashable e diferencia tips com mesmos bytes e shapes distintos."""
+    b1 = Brush(radius=10, color=(255, 0, 0, 255))
+    b2 = Brush(radius=10, color=(255, 0, 0, 255))
+    assert hash(b1) == hash(b2)
+    assert len({b1, b2}) == 1
+
+    tip_2x8 = Image(np.full((2, 8), 255, dtype=np.uint8), ImageFormat.GRAY)
+    tip_4x4 = Image(np.full((4, 4), 255, dtype=np.uint8), ImageFormat.GRAY)
+    b_2x8 = Brush(radius=10, tip=tip_2x8)
+    b_4x4 = Brush(radius=10, tip=tip_4x4)
+
+    assert b_2x8 != b_4x4
+    assert len({b_2x8, b_4x4}) == 2

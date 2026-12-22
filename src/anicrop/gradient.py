@@ -137,6 +137,9 @@ class Gradient:
             return NotImplemented
         return self.cache_state() == other.cache_state()
 
+    def __hash__(self) -> int:
+        return hash(tuple(self.cache_state().items()))
+
     def __repr__(self) -> str:
         return (
             f"Gradient(kind={self._kind.value!r}, stops={len(self._stops)}, "

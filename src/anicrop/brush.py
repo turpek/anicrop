@@ -571,13 +571,19 @@ class Brush:
             "pressure_size": self._pressure_size,
             "pressure_opacity": self._pressure_opacity,
             "seed": self._seed,
+            "tip_shape": (
+                self._tip_alpha.shape if self._tip_alpha is not None else None
+            ),
             "tip_bytes": self._tip_bytes,
         }
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Brush):
-            return False
+            return NotImplemented
         return self.cache_state() == other.cache_state()
+
+    def __hash__(self) -> int:
+        return hash(tuple(self.cache_state().items()))
 
     def __repr__(self) -> str:
         return (

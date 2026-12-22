@@ -98,7 +98,7 @@ def _sdf_ellipse(
     py = (ys - b) / b
     k0 = np.hypot(px, py)
     k1 = np.hypot(px / a, py / b)
-    return k0 * (k0 - 1.0) / np.maximum(k1, 1e-6)
+    return np.where(k1 > 1e-6, k0 * (k0 - 1.0) / np.maximum(k1, 1e-6), -min(a, b))
 
 
 def _sdf_segment(
@@ -246,6 +246,10 @@ class EditShape:
         self._points: tuple[Point2D, ...] = (
             _normalize_points(points) if points is not None else ()
         )
+        if self._kind in (ShapeKind.POLYGON, ShapeKind.STAR) and len(self._points) < 3:
+            raise ValueError(
+                f"{self._kind.value} requires at least 3 points, got {len(self._points)}."
+            )
         self._star_points = max(3, int(star_points))
         self._inner_ratio = float(np.clip(inner_ratio, 0.05, 0.99))
         self._line_start = _normalize_point2d(line_start, "line_start")
@@ -388,7 +392,11 @@ class EditShape:
         """Cria uma estrela vetorial de N pontas centrada em sua bounding box."""
         n = max(3, int(points))
         r_out = max(1.0, float(outer_radius))
-        r_in = r_out * 0.48 if inner_radius is None else max(0.5, float(inner_radius))
+        r_in = (
+            r_out * 0.48
+            if inner_radius is None
+            else min(max(0.5, float(inner_radius)), r_out * 0.99)
+        )
         sw = max(0.0, float(stroke_width))
         pad = math.ceil(sw * 0.5) + 1.0 if sw > 0.0 else 0.0
         cx = r_out + pad

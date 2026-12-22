@@ -300,11 +300,34 @@ class EditText:
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, EditText):
-            return False
+            return NotImplemented
         return self.cache_state() == other.cache_state()
 
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self._text,
+                self._font,
+                str(self._font_file) if self._font_file is not None else None,
+                self._font_size,
+                self._color,
+                self._bold,
+                self._italic,
+                self._underline,
+                self._strikethrough,
+                self._align,
+                self._line_spacing,
+                self._letter_spacing,
+                self._path,
+            )
+        )
 
-def _build_pango_markup(edit_text: EditText, text_override: str | None = None) -> str:
+
+def _build_pango_markup(
+    edit_text: EditText,
+    text_override: str | None = None,
+    scale: float = 1.0,
+) -> str:
     """Gera Pango Markup seguro com escape HTML e atributos de estilo do EditText."""
     r, g, b, _ = edit_text.color
     attrs = [f'foreground="#{r:02x}{g:02x}{b:02x}"']
@@ -317,7 +340,7 @@ def _build_pango_markup(edit_text: EditText, text_override: str | None = None) -
     if edit_text.strikethrough:
         attrs.append('strikethrough="true"')
     if text_override is None and edit_text.letter_spacing != 0.0:
-        pango_ls = int(round(edit_text.letter_spacing * 1024.0))
+        pango_ls = int(round(edit_text.letter_spacing * scale * 1024.0))
         attrs.append(f'letter_spacing="{pango_ls}"')
 
     raw = edit_text.text if text_override is None else text_override
@@ -334,6 +357,8 @@ def _pad_glyph_straight_alpha(src: np.ndarray, pad: int = 2) -> np.ndarray:
     """Adiciona borda transparente replicando RGB para evitar halo escuro no warp cúbico."""
     sh, sw = src.shape[:2]
     buf = np.zeros((sh + 2 * pad, sw + 2 * pad, 4), dtype=np.uint8)
+    if sh == 0 or sw == 0:
+        return buf
     buf[pad:pad + sh, pad:pad + sw] = src
     buf[:pad, pad:pad + sw, :3] = src[0:1, :, :3]
     buf[pad + sh:, pad:pad + sw, :3] = src[-1:, :, :3]
@@ -502,7 +527,9 @@ class PyvipsTextRenderer(AbstractTextRenderer):
         scale: float,
         text_override: str | None = None,
     ) -> Any:
-        markup = _build_pango_markup(edit_text, text_override=text_override)
+        markup = _build_pango_markup(
+            edit_text, text_override=text_override, scale=scale
+        )
         dpi = max(1, int(round(72.0 * scale)))
         kwargs: dict[str, Any] = {
             "font": f"{edit_text.font} {edit_text.font_size:g}",
