@@ -190,3 +190,8 @@ class AbstractShapeLayer(AbstractLeafLayer):
     def local_content_region(self) -> Region | None:
         """Retorna os limites locais do conteúdo vetorial da forma."""
         pass
+
+    @abstractmethod
+    def rasterize(self, scale: float = 1.0) -> Any:
+        """Converte a camada de forma em uma Layer raster independente."""
+        pass

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
@@ -659,6 +660,14 @@ class GradientOverlayEffect(Effect):
     @opacity.setter
     def opacity(self, value: float) -> None:
         self._opacity = float(np.clip(value, 0.0, 1.0))
+
+    def __copy__(self) -> GradientOverlayEffect:
+        return GradientOverlayEffect(
+            copy.copy(self._gradient),
+            opacity=self._opacity,
+            visible=self.visible,
+            name=self.name,
+        )
 
     def cache_state(self) -> dict[str, Any]:
         """Retorna estado observável para invalidação automática no LayerCache."""

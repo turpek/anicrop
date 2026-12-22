@@ -22,7 +22,7 @@ from anicrop.layer import Layer
 from anicrop.layout import ShapeLayoutStrategy
 from anicrop.mask import Mask
 from anicrop.shape import EditShape, ShapeBuffer, _quantize_shape_scale
-from anicrop.spatial import Point, Region
+from anicrop.spatial import Point, Region, Span
 from anicrop.transform import mat_scale, mat_translation
 from anicrop.type import Id
 
@@ -280,22 +280,27 @@ class ShapeLayer(BaseLayer, AbstractShapeLayer):
         return self.region.size
 
     @property
-    def x(self) -> float:
-        return self.region.x.start
-
-    @x.setter
-    def x(self, value: float) -> None:
-        reg = self.region
-        self.region = Region.from_rect(float(value), reg.y.start, reg.width, reg.height)
+    def is_renderable(self) -> bool:
+        """Indica se a ShapeLayer possui preenchimento ou contorno visível para renderização."""
+        if self.local_content_region() is None:
+            return False
+        return super().is_renderable
 
     @property
-    def y(self) -> float:
-        return self.region.y.start
+    def x(self) -> Span:
+        return self.region.x
+
+    @x.setter
+    def x(self, value: int | float | Span) -> None:
+        self.control.set_x(value)
+
+    @property
+    def y(self) -> Span:
+        return self.region.y
 
     @y.setter
-    def y(self, value: float) -> None:
-        reg = self.region
-        self.region = Region.from_rect(reg.x.start, float(value), reg.width, reg.height)
+    def y(self, value: int | float | Span) -> None:
+        self.control.set_y(value)
 
     def local_content_region(self) -> Region | None:
         """Retorna os limites locais do conteúdo vetorial da forma."""
@@ -328,6 +333,7 @@ class ShapeLayer(BaseLayer, AbstractShapeLayer):
             blend_mode=self.blend_mode,
             name=self.name,
         )
+        raster.visible = self.visible
         raster.region = self.region
         raster.transform.copy_from(self.transform)
         if self.mask is not None:
@@ -348,13 +354,17 @@ class ShapeLayer(BaseLayer, AbstractShapeLayer):
                         name=effect.name,
                     )
                 )
+            elif isinstance(effect, Mask):
+                raster.effects.add(_clone_mask_for_raster(effect))
             else:
                 raster.effects.add(copy.copy(effect))
         return raster
 
     def close(self) -> None:
-        """Libera buffers em cache da rasterização vetorial."""
+        """Libera buffers em cache da rasterização vetorial e da máscara."""
         self._render_edit.close()
+        if self._mask is not None:
+            self._mask.image.close()
 
 
 __all__ = ["ShapeLayer"]

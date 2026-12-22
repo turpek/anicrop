@@ -289,3 +289,23 @@ def test_token_idempotent_destruction(mock_manager):
 
     # Deve ser chamado apenas uma vez devido ao check 'if self._file_id'
     assert mock_manager.delete_array.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        pytest.param("../escape.npy", id="relative_parent"),
+        pytest.param("/etc/passwd", id="absolute_path"),
+    ],
+)
+def test_manager_rejects_path_traversal_on_load_and_delete(tmp_path: Path, bad_id: str):
+    """Valida que load_array e delete_array rejeitam file_id que escapa do workspace."""
+    manager = ScratchDiskManager(base_dir=tmp_path)
+    _ = manager.workspace_path
+    try:
+        with pytest.raises(ValueError, match="escapes workspace"):
+            manager.load_array(bad_id)
+        with pytest.raises(ValueError, match="escapes workspace"):
+            manager.delete_array(bad_id)
+    finally:
+        manager.cleanup_session()
