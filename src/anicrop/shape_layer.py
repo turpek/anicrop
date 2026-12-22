@@ -21,7 +21,7 @@ from anicrop.interfaces.layer import AbstractShapeLayer
 from anicrop.layer import Layer
 from anicrop.layout import ShapeLayoutStrategy
 from anicrop.mask import Mask
-from anicrop.shape import EditShape, _quantize_shape_scale
+from anicrop.shape import EditShape, ShapeBuffer, _quantize_shape_scale
 from anicrop.spatial import Point, Region
 from anicrop.transform import mat_scale, mat_translation
 from anicrop.type import Id
@@ -104,16 +104,19 @@ class _ShapeRenderEdit(EditLayer):
                 self._raster_cache.move_to_end(key)
                 return cached
 
-        img = self._layer._edit_shape.render(
+        buf = ShapeBuffer(
+            self._layer._edit_shape,
             scale=s,
-            format=target_format,
+            image_format=target_format,
             dtype=np.uint8,
         )
+        img = Image(buf, target_format)
 
         with self._raster_lock:
             self._raster_cache[key] = img
             if len(self._raster_cache) > self._max_cache_entries:
-                self._raster_cache.popitem(last=False)
+                _, evicted = self._raster_cache.popitem(last=False)
+                evicted.close()
 
         return img
 
@@ -132,6 +135,8 @@ class _ShapeRenderEdit(EditLayer):
 
     def clear_lod_cache(self) -> None:
         with self._raster_lock:
+            for cached in self._raster_cache.values():
+                cached.close()
             self._raster_cache.clear()
 
     def cache_state(self) -> dict[str, Any]:
@@ -144,8 +149,7 @@ class _ShapeRenderEdit(EditLayer):
         }
 
     def close(self) -> None:
-        with self._raster_lock:
-            self._raster_cache.clear()
+        self.clear_lod_cache()
 
 
 class ShapeLayer(BaseLayer, AbstractShapeLayer):

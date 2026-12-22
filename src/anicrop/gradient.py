@@ -143,13 +143,23 @@ class Gradient:
             f"angle={self._angle}, center={self._center}, radius={self._radius})"
         )
 
-    def sample_rgba_float(self, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    def sample_rgba_float(
+        self,
+        width: int,
+        height: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Amostra o gradiente retornando (rgb_float32 (H, W, 3), alpha_float32 (H, W)) em [0, 1]."""
         w = max(1, int(width))
         h = max(1, int(height))
 
-        xs = (np.arange(w, dtype=np.float32) + 0.5) / float(w)
-        ys = (np.arange(h, dtype=np.float32) + 0.5) / float(h)
+        if roi is None:
+            rx, ry, rw, rh = 0, 0, w, h
+        else:
+            rx, ry, rw, rh = int(roi[0]), int(roi[1]), max(1, int(roi[2])), max(1, int(roi[3]))
+
+        xs = (np.arange(rx, rx + rw, dtype=np.float32) + 0.5) / float(w)
+        ys = (np.arange(ry, ry + rh, dtype=np.float32) + 0.5) / float(h)
 
         if self._kind == GradientKind.LINEAR:
             u = xs[None, :] - 0.5
@@ -169,12 +179,12 @@ class Gradient:
         rgba_stops = np.array([st[1] for st in self._stops], dtype=np.float32) / 255.0
 
         t_flat = t.ravel()
-        rgb = np.empty((h * w, 3), dtype=np.float32)
+        rgb = np.empty((rh * rw, 3), dtype=np.float32)
         rgb[:, 0] = np.interp(t_flat, t_stops, rgba_stops[:, 0])
         rgb[:, 1] = np.interp(t_flat, t_stops, rgba_stops[:, 1])
         rgb[:, 2] = np.interp(t_flat, t_stops, rgba_stops[:, 2])
         alpha = np.interp(t_flat, t_stops, rgba_stops[:, 3]).astype(np.float32)
-        return rgb.reshape(h, w, 3), alpha.reshape(h, w)
+        return rgb.reshape(rh, rw, 3), alpha.reshape(rh, rw)
 
     def render(
         self,

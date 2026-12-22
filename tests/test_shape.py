@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -26,6 +28,7 @@ from anicrop import (
 from anicrop.color import dtype_max_value
 from anicrop.composition import clone_node, clone_shape_layer
 from anicrop.interfaces.cache import Cacheable
+from anicrop.shape import ShapeBuffer
 
 
 def test_edit_shape_satisfies_cacheable():
@@ -198,3 +201,116 @@ def test_document_add_shape_undo_redo_and_clone_rasterize():
     assert isinstance(raster, Layer)
     assert raster.format == ImageFormat.RGBA
     assert raster.edits[0].image[15, 15, 1] == 255
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(
+            EditShape.rect(80, 60, fill=(220, 80, 60, 255), stroke_color=(255, 255, 255), stroke_width=4),
+            id="rect_with_stroke",
+        ),
+        pytest.param(
+            EditShape.rounded_rect(80, 60, 12, fill=(40, 180, 220, 255), stroke_color=(10, 20, 30), stroke_width=3),
+            id="rounded_rect",
+        ),
+        pytest.param(
+            EditShape.circle(32, fill=(100, 220, 80, 255), stroke_color=(255, 200, 0), stroke_width=3),
+            id="circle",
+        ),
+        pytest.param(
+            EditShape.ellipse(80, 50, fill=(180, 60, 200, 255), stroke_color=(255, 255, 255), stroke_width=2),
+            id="ellipse",
+        ),
+        pytest.param(
+            EditShape.polygon([(5, 55), (40, 5), (75, 55)], fill=(255, 120, 40, 255), stroke_color=(20, 20, 20), stroke_width=3),
+            id="polygon",
+        ),
+        pytest.param(
+            EditShape.star(5, 36, 16, fill=(255, 220, 40, 255), stroke_color=(80, 40, 0), stroke_width=2),
+            id="star",
+        ),
+        pytest.param(
+            EditShape.line((4, 8), (76, 52), stroke_color=(255, 0, 128, 255), stroke_width=5),
+            id="line",
+        ),
+        pytest.param(
+            EditShape.rect(
+                80,
+                60,
+                fill=Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=45.0),
+                stroke_color=(255, 255, 255),
+                stroke_width=3,
+            ),
+            id="rect_gradient_linear",
+        ),
+    ],
+)
+def test_edit_shape_render_roi_matches_full_render(shape: EditShape):
+    """Valida que EditShape.render com roi e scale=2.0 coincide pixel a pixel com o recorte do render completo."""
+    full = shape.render(scale=2.0)
+    roi = Region.from_rect(15, 10, 45, 35)
+    patch = shape.render(scale=2.0, roi=roi)
+
+    np.testing.assert_array_equal(patch[...], full[roi])
+
+
+def test_shape_buffer_slicing_matches_full_array():
+    """Valida fatiamento de ShapeBuffer com Region, step, indices negativos, canal escalar e slice vazio."""
+    shape = EditShape.rounded_rect(
+        60,
+        40,
+        8,
+        fill=Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 255, 0))]),
+        stroke_color=(0, 0, 255),
+        stroke_width=3,
+    )
+    full = shape.render(scale=1.5)[...]
+    buf = ShapeBuffer(
+        shape,
+        scale=1.5,
+        image_format=ImageFormat.RGBA,
+        dtype=np.uint8,
+        full_cache_max_pixels=0,
+    )
+
+    np.testing.assert_array_equal(buf[...], full)
+    np.testing.assert_array_equal(buf[10:35, 15:50], full[10:35, 15:50])
+    np.testing.assert_array_equal(buf[::2, ::3], full[::2, ::3])
+    np.testing.assert_array_equal(buf[::-2, ::-3], full[::-2, ::-3])
+    np.testing.assert_array_equal(buf[-10:, -15:], full[-10:, -15:])
+    np.testing.assert_array_equal(buf[5:15, 5:20, 0], full[5:15, 5:20, 0])
+    np.testing.assert_array_equal(buf[12, 18], full[12, 18])
+    assert buf[10:10, 0:5].shape == (0, 5, 4)
+    assert buf[10:10, 0:5, 0].shape == (0, 5)
+    assert buf.get_lod(1).shape == (30, 45, 4)
+
+
+def test_large_shape_layer_viewport_preview_rasterizes_only_visible_roi():
+    """Valida que ShapeLayer 1920x1080 em zoom 2x na Viewport 960x640 usa ShapeBuffer lazy e mantem memoria baixa."""
+    doc = Document("s", 1920, 1080)
+    shape = EditShape.rect(
+        1920,
+        1080,
+        fill=(220, 80, 60, 255),
+        stroke_color=(255, 255, 255, 255),
+        stroke_width=8,
+    )
+    layer = doc.add_shape(shape)
+    vp = Viewport((960, 640), canvas=doc.canvas)
+    vp.zoom = 2.0
+    vp.layout.pin((960, 540))
+
+    lod_img, _ = layer.edits[0].get_lod(2.0)
+    assert isinstance(lod_img._data, ShapeBuffer)
+    assert lod_img.size == (3840, 2160)
+
+    tracemalloc.start()
+    preview = doc.preview(vp)
+    _, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    doc.close()
+
+    assert preview.size == (960, 640)
+    np.testing.assert_array_equal(preview[320, 480], [220, 80, 60, 255])
+    assert peak_bytes < 100 * 1024 * 1024

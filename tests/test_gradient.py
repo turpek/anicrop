@@ -191,3 +191,29 @@ def test_reactive_document_undo_redo_gradient_overlay():
     assert proxy_eff.opacity == 1.0  # type: ignore[attr-defined]
     doc.history.redo()
     assert proxy_eff.opacity == 0.25  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "grad",
+    [
+        pytest.param(
+            Gradient.linear([(0.0, (255, 0, 0, 255)), (1.0, (0, 0, 255, 128))], angle=35.0),
+            id="linear_35deg",
+        ),
+        pytest.param(
+            Gradient.radial(
+                [(0.0, (255, 255, 0, 255)), (1.0, (0, 128, 255, 0))],
+                center=(0.3, 0.7),
+                radius=0.6,
+            ),
+            id="radial_offset",
+        ),
+    ],
+)
+def test_gradient_sample_rgba_float_roi_matches_full_slice(grad: Gradient):
+    """Valida que sample_rgba_float com roi produz resultado bit-a-bit identico ao recorte completo."""
+    full_rgb, full_a = grad.sample_rgba_float(120, 80)
+    roi_rgb, roi_a = grad.sample_rgba_float(120, 80, roi=(25, 15, 40, 30))
+
+    np.testing.assert_array_equal(roi_rgb, full_rgb[15:45, 25:65])
+    np.testing.assert_array_equal(roi_a, full_a[15:45, 25:65])
