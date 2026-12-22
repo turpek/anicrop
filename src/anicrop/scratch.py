@@ -42,19 +42,19 @@ class ScratchBuffer(threading.local, AbstractScratchBuffer):
     def _ensure_allocated(self) -> Image:
         """Aloca ou reaproveita o array de imagem subjacente, expandindo por fator 1.5x."""
         w, h = self._size
-        if (
-            self._image is None
-            or self._image.height < h
-            or self._image.width < w
-            or self._image.format != self._format
-            or self._image.dtype != self._dtype
-        ):
-            current_h = self._image.height if self._image is not None else 0
-            current_w = self._image.width if self._image is not None else 0
-            new_h = max(h, int(current_h * 1.5))
-            new_w = max(w, int(current_w * 1.5))
-            if self._image is not None:
-                self._image.close()
+        if self._image is None:
+            self._image = Image.new((w, h), self._format, dtype=self._dtype)
+        elif self._image.format != self._format or self._image.dtype != self._dtype:
+            self._image.close()
+            self._image = None
+            self._image = Image.new((w, h), self._format, dtype=self._dtype)
+        elif self._image.width < w or self._image.height < h:
+            current_w = self._image.width
+            current_h = self._image.height
+            new_w = max(w, int(current_w * 1.5)) if w > current_w else current_w
+            new_h = max(h, int(current_h * 1.5)) if h > current_h else current_h
+            self._image.close()
+            self._image = None
             self._image = Image.new((new_w, new_h), self._format, dtype=self._dtype)
 
         return self._image.view(Region.from_size(w, h))
