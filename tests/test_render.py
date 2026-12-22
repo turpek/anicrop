@@ -1568,22 +1568,59 @@ def test_fit_group_with_expansive_effect_clips_children_to_frame_without_leaking
 
 
 @pytest.mark.parametrize(
-    ("dtype", "color", "expected"),
+    ("fmt", "dtype", "color", "expected"),
     [
-        pytest.param(np.uint8, (10, 20, 30), [10, 20, 30, 255], id="u8_rgb_to_rgba"),
-        pytest.param(np.uint16, (100, 200, 300), [100, 200, 300, 65535], id="u16_rgb_to_rgba"),
-        pytest.param(np.float32, (0.2, 0.4, 0.6), [0.2, 0.4, 0.6, 1.0], id="f32_rgb_to_rgba"),
-        pytest.param(np.uint8, 0, [0, 0, 0, 0], id="u8_scalar_zero"),
+        pytest.param(ImageFormat.RGBA, np.uint8, (10, 20, 30), [10, 20, 30, 255], id="rgba_u8_rgb"),
+        pytest.param(ImageFormat.BGRA, np.uint8, (42, 42, 42, 255), [42, 42, 42, 255], id="bgra_u8_packed"),
+        pytest.param(ImageFormat.RGB, np.uint8, (11, 22, 33), [11, 22, 33], id="rgb_u8"),
+        pytest.param(ImageFormat.GRAY_ALPHA, np.uint8, (77, 200), [77, 200], id="gray_alpha_u8"),
+        pytest.param(ImageFormat.GRAY, np.uint8, (123,), [123], id="gray_u8"),
+        pytest.param(ImageFormat.RGBA, np.uint16, (100, 200, 300), [100, 200, 300, 65535], id="rgba_u16"),
+        pytest.param(ImageFormat.GRAY_ALPHA, np.float32, (0.25, 0.75), [0.25, 0.75], id="gray_alpha_f32"),
+        pytest.param(ImageFormat.RGBA, np.float32, (0.2, 0.4, 0.6), [0.2, 0.4, 0.6, 1.0], id="rgba_f32"),
+        pytest.param(ImageFormat.RGBA, np.uint8, 0, [0, 0, 0, 0], id="rgba_u8_scalar_zero"),
     ],
 )
-def test_image_fill_normalizes_channels_and_alpha_in_place(dtype, color, expected):
-    """Ensure Image.fill normalizes colors across dtypes and mutates in-place."""
-    img = Image.new((10, 8), ImageFormat.RGBA, color=(99, 99, 99, 99), dtype=dtype)
+def test_image_fill_normalizes_channels_and_alpha_in_place(fmt, dtype, color, expected):
+    """Ensure Image.fill normalizes colors across formats/dtypes and fills all pixels in-place."""
+    img = Image.new((10, 8), fmt, color=1, dtype=dtype)
 
     returned = img.fill(color)
 
     assert returned is img
-    np.testing.assert_allclose(img[0, 0], expected)
+    expected_arr = np.broadcast_to(
+        np.asarray(expected, dtype=dtype), img.shape
+    )
+    np.testing.assert_allclose(img[...], expected_arr)
+
+
+def test_image_fill_on_patch_view_and_non_contiguous_array():
+    """Ensure Image.fill updates only the target view region and handles negative-stride views safely."""
+    base = Image.new((12, 10), ImageFormat.RGBA, color=(1, 2, 3, 255))
+    sub = base.view(Region.from_rect(3, 2, 5, 4))
+    sub.fill((42, 43, 44, 255))
+
+    np.testing.assert_array_equal(base[0, 0], [1, 2, 3, 255])
+    np.testing.assert_array_equal(base[2, 3], [42, 43, 44, 255])
+    np.testing.assert_array_equal(base[5, 7], [42, 43, 44, 255])
+    np.testing.assert_array_equal(base[6, 8], [1, 2, 3, 255])
+
+    flipped = Image(np.zeros((6, 8, 4), dtype=np.uint8)[:, ::-1, :], ImageFormat.RGBA)
+    flipped.fill((7, 8, 9, 255))
+    np.testing.assert_array_equal(flipped[0, 0], [7, 8, 9, 255])
+    np.testing.assert_array_equal(flipped[-1, -1], [7, 8, 9, 255])
+
+
+def test_image_new_and_fill_mmap_buffer_packed_path():
+    """Ensure packed fill works identically on MMapBuffer-backed Images."""
+    img = Image.new((20, 16), ImageFormat.RGBA, color=(42, 43, 44, 255), threshold_pixels=10)
+    np.testing.assert_array_equal(img[0, 0], [42, 43, 44, 255])
+    np.testing.assert_array_equal(img[-1, -1], [42, 43, 44, 255])
+
+    img.fill((10, 20, 30, 255))
+    np.testing.assert_array_equal(img[0, 0], [10, 20, 30, 255])
+    np.testing.assert_array_equal(img[-1, -1], [10, 20, 30, 255])
+    img.close()
 
 
 def test_render_scene_into_dst_with_clear_true_and_false():
