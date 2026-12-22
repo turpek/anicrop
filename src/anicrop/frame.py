@@ -67,12 +67,12 @@ def expand_bounds(
     )
 
 
-def _resolve_render_bounds(
+def _resolve_render_bounds_pair(
     node: BaseLayer,
     m_view: np.ndarray | None = None,
     local: bool = False,
-) -> Region:
-    """Resolve bounds de renderização: união exata dos filhos em grupos automáticos ou moldura em grupos com clipping."""
+) -> tuple[Region, Region]:
+    """Resolve (unpadded_bounds, expanded_bounds) de renderização para um nó."""
     if local:
         matrix = m_view if m_view is not None else np.identity(3, dtype=np.float64)
     else:
@@ -94,7 +94,7 @@ def _resolve_render_bounds(
                 if m_view is not None
                 else ref
             )
-        return expand_bounds(bounds, node, matrix)
+        return bounds, expand_bounds(bounds, node, matrix)
 
     if isinstance(node, AbstractGroupLayer):
         ref = node.region if local else node.global_region
@@ -108,7 +108,17 @@ def _resolve_render_bounds(
     else:
         bounds = node.region if local else node.global_region
 
-    return expand_bounds(bounds, node, matrix)
+    return bounds, expand_bounds(bounds, node, matrix)
+
+
+def _resolve_render_bounds(
+    node: BaseLayer,
+    m_view: np.ndarray | None = None,
+    local: bool = False,
+) -> Region:
+    """Resolve bounds de renderização: união exata dos filhos em grupos automáticos ou moldura em grupos com clipping."""
+    _, expanded = _resolve_render_bounds_pair(node, m_view=m_view, local=local)
+    return expanded
 
 
 def calculate_effective_region(base: BaseLayer) -> Region | None:
@@ -136,9 +146,11 @@ class BaseFrame(ABC):
         effective_view: None | Region,
         matrix: np.ndarray,
         surface: SurfaceProtocol,
+        unpadded_bounds: Region | None = None,
     ):
         self.base = base
         self._bounds = bounds
+        self._unpadded_bounds = unpadded_bounds if unpadded_bounds is not None else bounds
         self._matrix = matrix
         self._view_region = view_region
         self.surface = surface
@@ -283,10 +295,18 @@ class ViewportFrame(BaseFrame):
         effective_view = self._effective_view(
             screen_region, view_region, base.mask, matrix
         )
-        bounds = _resolve_render_bounds(base, m_view=m_view, local=local)
+        unpadded_bounds, bounds = _resolve_render_bounds_pair(
+            base, m_view=m_view, local=local
+        )
 
         super().__init__(
-            base, bounds, view_region, effective_view, matrix=matrix, surface=viewport
+            base,
+            bounds,
+            view_region,
+            effective_view,
+            matrix=matrix,
+            surface=viewport,
+            unpadded_bounds=unpadded_bounds,
         )
 
     @property
@@ -308,7 +328,7 @@ class CanvasFrame(BaseFrame):
         if local:
             matrix = np.identity(3, dtype=np.float64)
             effective_view = self._effective_view(
-                canvas.region, view_region, base.mask, matrix
+                canvas.region, view_region, base.mask, m_global
             )
             if effective_view is not None:
                 inv_matrix = mat_inverse(m_global)
@@ -322,8 +342,16 @@ class CanvasFrame(BaseFrame):
                 canvas.region, view_region, base.mask, matrix
             )
 
-        bounds = _resolve_render_bounds(base, m_view=None, local=local)
+        unpadded_bounds, bounds = _resolve_render_bounds_pair(
+            base, m_view=None, local=local
+        )
 
         super().__init__(
-            base, bounds, view_region, view_target, matrix=matrix, surface=canvas
+            base,
+            bounds,
+            view_region,
+            view_target,
+            matrix=matrix,
+            surface=canvas,
+            unpadded_bounds=unpadded_bounds,
         )

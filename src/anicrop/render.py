@@ -301,6 +301,24 @@ def transform_image(
     return Image(res_data, image.format)
 
 
+def _promote_dtypes(dtypes: Sequence[np.dtype]) -> np.dtype:
+    """Promotes image dtypes following uint8 < uint16 < float32."""
+    resolved = [np.dtype(d) for d in dtypes]
+    if any(np.issubdtype(d, np.floating) for d in resolved):
+        return np.dtype(np.float32)
+    if any(d == np.dtype(np.uint16) for d in resolved):
+        return np.dtype(np.uint16)
+    return np.dtype(np.uint8)
+
+
+def _promote_group_format(images: Sequence[Image]) -> ImageFormat:
+    """Resolves group composition format without discarding color channels."""
+    for img in images:
+        if img.format not in (ImageFormat.GRAY, ImageFormat.GRAY_ALPHA):
+            return img.format.with_alpha
+    return images[0].format.with_alpha
+
+
 def generate_opacity_mask(
     image: Image,
     render_region: Region,
@@ -311,10 +329,16 @@ def generate_opacity_mask(
 ) -> np.ndarray:
     """Função usada para gerar miniaturas do layer mapeadas proporcionalmente na tela"""
 
-    dsize = (int(round(target_size[0])), int(round(target_size[1])))
-    eroded_alpha = np.zeros(dsize, dtype=np.uint8)
+    target_w = max(1, int(round(target_size[0])))
+    target_h = max(1, int(round(target_size[1])))
+    eroded_alpha = np.zeros((target_h, target_w), dtype=np.uint8)
 
-    if blend_mode != BlendMode.NORMAL or opacity <= 0.0:
+    if (
+        blend_mode != BlendMode.NORMAL
+        or opacity <= 0.0
+        or viewport_size[0] <= 0.0
+        or viewport_size[1] <= 0.0
+    ):
         return eroded_alpha
 
     scale_x = target_size[0] / viewport_size[0]
@@ -526,7 +550,11 @@ class SceneTraverser:
         self.frame_cls = frame_cls
         self.interp = interp
         self.target_size = target_size
-        self.miniview = np.zeros(target_size, dtype=np.uint8)
+        self._miniview_shape = (
+            max(1, int(round(target_size[1]))),
+            max(1, int(round(target_size[0]))),
+        )
+        self.miniview = np.zeros(self._miniview_shape, dtype=np.uint8)
 
     def traverse(
         self,
@@ -560,21 +588,39 @@ class SceneTraverser:
                 continue
 
             if isinstance(item, GroupLayer):
-                child_miniview = np.zeros(self.target_size, dtype=np.uint8)
-                children_items = self._traverse(
-                    item, frame.dst_region, miniview=child_miniview
+                child_miniview = np.zeros(self._miniview_shape, dtype=np.uint8)
+                child_view: Region | None = frame.dst_region
+                if item.frame.clips_children and frame._unpadded_bounds != frame.bounds:
+                    child_view = (
+                        frame._unpadded_bounds & frame.dst_region
+                        if frame._unpadded_bounds.overlaps(frame.dst_region)
+                        else None
+                    )
+                children_items = (
+                    self._traverse(item, child_view, miniview=child_miniview)
+                    if child_view is not None
+                    else []
                 )
 
                 if children_items:
-                    group_format = children_items[0][1].format.with_alpha
+                    child_imgs = [img for _, img, _ in children_items]
+                    group_format = _promote_group_format(child_imgs)
+                    group_dtype = _promote_dtypes(
+                        [self.surface.dtype, *(img.dtype for img in child_imgs)]
+                    )
                     buffer = Image.new(
                         frame.dst_region.size,
                         group_format,
-                        dtype=self.surface.dtype,
+                        dtype=group_dtype,
                     )
-                    group_image = blend_rendered_images(reversed(children_items), buffer)
+                    blend_target = (
+                        buffer.view(frame.dst_region.overlap_with(child_view))
+                        if child_view is not None and child_view != frame.dst_region
+                        else buffer
+                    )
+                    blend_rendered_images(reversed(children_items), blend_target)
                     group_image = apply_post_processing(
-                        group_image, item, frame, self.interp
+                        buffer, item, frame, self.interp
                     )
                     rendered_items.append((item, group_image, frame.targ_region))
 
@@ -671,7 +717,11 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         interp: InterpMode,
     ) -> Image:
         """Renderiza múltiplos edits compondo sequencialmente no buffer da camada com scratch buffer."""
-        target_dtype = visible_edits[0].image.dtype if visible_edits else np.uint8
+        target_dtype = (
+            _promote_dtypes([e.image.dtype for e in visible_edits])
+            if visible_edits
+            else np.dtype(np.uint8)
+        )
         layer_image = layer.background(
             plan.dst_region.size,  # type: ignore[union-attr]
             layer.format,
@@ -753,6 +803,10 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             )
             return blend_rendered_images(reversed(images), composition)
 
+    def _surface_region(self, surface: SurfaceProtocol) -> Region:
+        """Retorna a região de superfície no espaço de coordenadas de saída do renderizador."""
+        return surface.region
+
     def render_patch(
         self,
         container: Sequence[BaseLayer] | Container,
@@ -762,10 +816,11 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         interp: InterpMode = InterpMode.LANCZOS,
         cache: AbstractLayerCache | None = None,
     ) -> Image | None:
-        if not surface.region.overlaps(view_region):
+        surf_region = self._surface_region(surface)
+        if not surf_region.overlaps(view_region):
             return None
 
-        effective_region = surface.region & view_region
+        effective_region = surf_region & view_region
         with freeze_geometry(container):
             render_nodes = (
                 cache.wrap(container, effective_region, surface=surface)
@@ -861,3 +916,7 @@ class CanvasRender(BaseRenderer[CanvasFrame]):
 class ViewportRender(BaseRenderer[ViewportFrame]):
     def __init__(self):
         super().__init__(frame_cls=ViewportFrame)
+
+    def _surface_region(self, surface: SurfaceProtocol) -> Region:
+        """Retorna a região de tela da Viewport em coordenadas de saída (0, 0, w, h)."""
+        return Region.from_size(*surface.size)
