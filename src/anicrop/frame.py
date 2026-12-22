@@ -129,7 +129,7 @@ def calculate_effective_region(base: BaseLayer) -> Region | None:
         return None
 
     if base.mask is not None and base.mask.visible and not base.mask.invert:
-        projected = base.mask.projected_region(m_global)
+        projected = expand_bounds(base.mask.projected_region(m_global), base, m_global)
         if not roi.overlaps(projected):
             return None
         roi = roi & projected
@@ -217,17 +217,18 @@ class BaseFrame(ABC):
         self,
         surface_region: Region,
         view_region: Region | None,
-        mask: Mask | None,
+        base: BaseLayer,
         matrix: np.ndarray,
     ) -> Region | None:
-        """Calcula a janela efetiva de visualização respeitando a prioridade de view_region, máscara e superfície."""
+        """Calcula a janela efetiva de visualização respeitando a prioridade de view_region, máscara+padding e superfície."""
         if view_region is not None:
             if surface_region.overlaps(view_region):
                 return view_region & surface_region
             return None
 
+        mask = base.mask
         if mask is not None and mask.visible and not mask.invert:
-            projected_box = mask.projected_region(matrix)
+            projected_box = expand_bounds(mask.projected_region(matrix), base, matrix)
             if surface_region.overlaps(projected_box):
                 return projected_box & surface_region
             return None
@@ -295,7 +296,7 @@ class ViewportFrame(BaseFrame):
 
         screen_region = Region.from_size(*viewport.size)
         effective_view = self._effective_view(
-            screen_region, view_region, base.mask, matrix
+            screen_region, view_region, base, matrix
         )
         unpadded_bounds, bounds = _resolve_render_bounds_pair(
             base, m_view=m_view, local=local
@@ -330,7 +331,7 @@ class CanvasFrame(BaseFrame):
         if local:
             matrix = np.identity(3, dtype=np.float64)
             effective_view = self._effective_view(
-                canvas.region, view_region, base.mask, m_global
+                canvas.region, view_region, base, m_global
             )
             if effective_view is not None:
                 inv_matrix = mat_inverse(m_global)
@@ -341,7 +342,7 @@ class CanvasFrame(BaseFrame):
         else:
             matrix = m_global
             view_target = self._effective_view(
-                canvas.region, view_region, base.mask, matrix
+                canvas.region, view_region, base, matrix
             )
 
         unpadded_bounds, bounds = _resolve_render_bounds_pair(

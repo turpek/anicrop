@@ -258,6 +258,8 @@ class Container(NullContainer, AbstractContainer):
 
 
 class BaseLayer(AbstractBaseLayer):
+    visible: bool = True
+
     @classmethod
     def history_spec(cls) -> dict[str, Track]:
         mask_cmd = FieldSnapshotCommand.for_fields("_mask")

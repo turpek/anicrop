@@ -206,13 +206,17 @@ class GroupGeometry(GeometryStrategy):
     def _compute_region(self) -> Region:
         base = self._base
         if len(base):
-            return reduce(or_, [c.region for c in base])
+            visible = [c for c in base if c.visible]
+            active = visible if visible else list(base)
+            return reduce(or_, [c.region for c in active])
         return self._region
 
     def _compute_global_region(self) -> Region:
         base = self._base
         if len(base):
-            return reduce(or_, [c.global_region for c in base])
+            visible = [c for c in base if c.visible]
+            active = visible if visible else list(base)
+            return reduce(or_, [c.global_region for c in active])
         return self._region
 
 

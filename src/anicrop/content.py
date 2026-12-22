@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, overload
 
+import cv2
+import numpy as np
 from ovld import ovld
 
+from anicrop.color import dtype_max_value
 from anicrop.enums import BlendMode, ImageFormat
 from anicrop.image import Image
 from anicrop.interfaces.canvas import AbstractCanvas
@@ -17,8 +20,68 @@ from anicrop.interfaces.layer import (
 )
 from anicrop.layout import resolve_region
 from anicrop.spatial import Region
-from anicrop.transform import mat_inverse, transform_vector
+from anicrop.transform import (
+    is_perspective,
+    mat_global,
+    mat_inverse,
+    mat_position,
+    transform_vector,
+)
 from anicrop.utils import walk_nodes
+
+
+def _apply_crop_mask(target: AbstractBaseLayer, mask_region: Region) -> None:
+    """Apply a rectangular crop mask on target, intersecting with any existing visible mask."""
+    existing = target.mask
+    if existing is None or not existing.visible:
+        mask_image = Image.new(mask_region.size, ImageFormat.GRAY, color=255)
+        target.set_mask(mask_image, mask_region)
+        return
+
+    dst_w = max(1, int(round(mask_region.width)))
+    dst_h = max(1, int(round(mask_region.height)))
+    m_old_to_new = (
+        mat_inverse(mat_position(mask_region))
+        @ mat_global(target)
+        @ existing.local_matrix
+    )
+    old_arr = np.asarray(existing.image[...])
+    if old_arr.ndim == 3:
+        old_arr = old_arr[..., 0]
+    if old_arr.dtype != np.uint8:
+        max_val = dtype_max_value(old_arr.dtype)
+        old_u8 = np.clip(
+            np.round((old_arr.astype(np.float32) / max_val) * 255.0), 0, 255
+        ).astype(np.uint8)
+    else:
+        old_u8 = old_arr
+
+    if existing.invert:
+        src_u8 = (255 - old_u8).astype(np.uint8)
+        border_val = 255
+    else:
+        src_u8 = old_u8
+        border_val = 0
+
+    if is_perspective(m_old_to_new):
+        warped = cv2.warpPerspective(
+            src_u8,
+            m_old_to_new.astype(np.float64),
+            (dst_w, dst_h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=border_val,
+        )
+    else:
+        warped = cv2.warpAffine(
+            src_u8,
+            m_old_to_new[:2, :].astype(np.float64),
+            (dst_w, dst_h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=border_val,
+        )
+    target.set_mask(Image(warped, ImageFormat.GRAY), mask_region)
 
 
 def resolve_crop_region(
@@ -144,13 +207,15 @@ class TextContentStrategy(BaseContentStrategy):
         ref: tuple[int, int, int, int] | Region | AbstractCanvas | AbstractBaseLayer,
     ) -> bool:
         crop_region = resolve_region(ref)
+        pre_wrap_width = self.target._active_wrap_width()  # type: ignore[attr-defined]
 
-        if not self.target.layout.fit(crop_region):
+        fitted = self.target.layout.fit(crop_region)
+        if not fitted and self.target.mask is not None:
             return False
 
+        self.target.set_crop_anchor(True, pre_wrap_width)  # type: ignore[attr-defined]
         mask_region = self.target.global_region
-        mask_image = Image.new(mask_region.size, ImageFormat.GRAY, color=255)
-        self.target.set_mask(mask_image, mask_region)
+        _apply_crop_mask(self.target, mask_region)
         return True
 
 
@@ -167,12 +232,12 @@ class ShapeContentStrategy(BaseContentStrategy):
     ) -> bool:
         crop_region = resolve_region(ref)
 
-        if not self.target.layout.fit(crop_region):
+        fitted = self.target.layout.fit(crop_region)
+        if not fitted and self.target.mask is not None:
             return False
 
         mask_region = self.target.global_region
-        mask_image = Image.new(mask_region.size, ImageFormat.GRAY, color=255)
-        self.target.set_mask(mask_image, mask_region)
+        _apply_crop_mask(self.target, mask_region)
         return True
 
 
@@ -216,12 +281,12 @@ class GroupContentStrategy(BaseContentStrategy):
 
         crop_region = resolve_region(ref)
 
-        if not self.target.layout.fit(crop_region):
+        fitted = self.target.layout.fit(crop_region)
+        if not fitted and self.target.mask is not None:
             return False
 
         mask_region = self.target.global_region
-        mask_image = Image.new(mask_region.size, ImageFormat.GRAY, color=255)
-        self.target.set_mask(mask_image, mask_region)
+        _apply_crop_mask(self.target, mask_region)
         return True
 
 

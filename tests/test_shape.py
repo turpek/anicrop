@@ -437,3 +437,45 @@ def test_shape_layer_rasterize_respects_dtype_and_empty_shape_content_is_noop():
     empty = ShapeLayer(EditShape.rect(30, 20, fill=None, stroke_width=0.0))
     assert empty.content.resize(60, 40) is False
     assert empty.content.fit(Region.from_rect(0, 0, 60, 40)) is False
+
+
+def test_shape_layer_content_crop_keeps_content_anchored_and_preserves_existing_mask():
+    """Ensure ShapeLayer.content.crop slices in-place without shifting origin and intersects existing masks."""
+    doc = Document("ShapeCrop", 100, 100)
+    grad = Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=0.0)
+    shape = doc.add_shape(EditShape.rect(100, 100, fill=grad), name="Grad")
+
+    # Apply an existing mask hiding the bottom half (y >= 50)
+    mask_arr = np.full((100, 100), 255, dtype=np.uint8)
+    mask_arr[50:, :] = 0
+    shape.set_mask(Image(mask_arr, ImageFormat.GRAY), Region.from_size(100, 100))
+
+    before = doc.render()[...].copy()
+    assert doc.content.crop(shape, Region.from_rect(50, 0, 50, 100)) is True
+    after = doc.render()[...].copy()
+
+    # Right half top quadrant keeps exact blue-side pixels (anchored, not shifted from left red side)
+    np.testing.assert_array_equal(after[25, 80], before[25, 80])
+    assert int(after[25, 80, 2]) > int(after[25, 80, 0])
+    # Left half is cropped out; bottom half stays masked out by the preserved original mask
+    assert int(after[25, 20, 3]) == 0
+    assert int(after[75, 80, 3]) == 0
+
+
+def test_shape_layer_rasterize_supersamples_without_clipping_or_resizing_canvas():
+    """Ensure ShapeLayer.rasterize(scale=2.0) keeps physical Canvas bounds while storing 2x pixels."""
+    doc = Document("ShapeRaster2x", 120, 120)
+    shape = doc.add_shape(EditShape.rect(60, 60, fill=(255, 40, 20, 255)), name="Box")
+    shape.region += (20, 30)
+
+    raster = shape.rasterize(scale=2.0)
+    doc_raster = Document("RasterDoc", 120, 120)
+    doc_raster.add(raster)
+
+    assert raster.region == shape.region
+    assert raster.edits[0].image.size == (120, 120)
+    assert raster.edits[0].local_matrix[0, 0] == pytest.approx(0.5)
+    out = doc_raster.render()
+    assert int(out[35, 25, 0]) == 255
+    assert int(out[85, 75, 0]) == 255
+    assert int(out[95, 85, 3]) == 0

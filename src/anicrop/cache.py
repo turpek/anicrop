@@ -77,6 +77,16 @@ def _resolve_padding_matrix(
     return layer.matrix
 
 
+def _snapshot_mask(
+    layer: AbstractLeafLayer,
+) -> tuple[ref[Any], dict[str, Any]] | None:
+    """Capture weak reference and cache_state of the layer's active mask."""
+    mask = layer.mask
+    if mask is None or not mask.visible:
+        return None
+    return (ref(mask), mask.cache_state())
+
+
 def _compute_surface_key(
     layer: AbstractLeafLayer, surface: SurfaceProtocol | None
 ) -> tuple[tuple[float, float, float, float], Region | None]:
@@ -105,7 +115,7 @@ def _compute_surface_key(
         )
         effective_view: Region | None = Region.from_size(*vp.size)
         if has_clip_mask and mask is not None and effective_view is not None:
-            proj = mask.projected_region(m_total)
+            proj = expand_bounds(mask.projected_region(m_total), layer, m_total)
             effective_view = (
                 effective_view & proj if effective_view.overlaps(proj) else None
             )
@@ -118,7 +128,9 @@ def _compute_surface_key(
 
     effective_view = surface.region
     if has_clip_mask and mask is not None:
-        proj = mask.projected_region(layer.matrix)
+        proj = expand_bounds(
+            mask.projected_region(layer.matrix), layer, layer.matrix
+        )
         effective_view = (
             effective_view & proj if effective_view.overlaps(proj) else None
         )
@@ -168,6 +180,7 @@ class LayerFrameState:
 
         self.baked_edits_snapshot: tuple[tuple[ref[EditLayer], dict[str, Any]], ...] = ()
         self.baked_effects_snapshot: tuple[tuple[ref[Effect], dict[str, Any]], ...] = ()
+        self.baked_mask_snapshot: tuple[ref[Any], dict[str, Any]] | None = None
 
     def release_effects(self) -> None:
         """Libera o buffer de efeitos pré-assados (fechando se for independente do warp)."""
@@ -189,6 +202,7 @@ class LayerFrameState:
             self.baked_warp = None
             self.owns_baked_warp = True
             self.baked_edits_snapshot = ()
+            self.baked_mask_snapshot = None
             self.baked_render_key = None
 
 
@@ -224,10 +238,39 @@ def wrap_background(
     return wrapper
 
 
+class _PassThroughMask:
+    """View leve de máscara usada em hits quentes do cache para preservar bounds sem reaplicar modulação."""
+
+    __slots__ = ("_mask",)
+
+    def __init__(self, mask: Any) -> None:
+        self._mask = mask
+
+    @property
+    def visible(self) -> bool:
+        return self._mask.visible
+
+    @property
+    def invert(self) -> bool:
+        return self._mask.invert
+
+    def projected_region(self, matrix: np.ndarray) -> Region:
+        return self._mask.projected_region(matrix)
+
+    def apply_to_frame(
+        self,
+        image: Image,
+        frame: Any,
+        render_fn: Any,
+        interp: Any = None,
+    ) -> Image:
+        return image
+
+
 class CachedLayerView:
     """View efêmera e isolada de uma Layer para 1 render sem mutar a Layer original."""
 
-    __slots__ = ("_layer", "edits", "effects", "background")
+    __slots__ = ("_layer", "edits", "effects", "background", "mask")
 
     def __init__(
         self,
@@ -235,11 +278,13 @@ class CachedLayerView:
         edits: EditStack,
         effects: EffectStack,
         background: Callable[..., Any],
+        mask: Any = None,
     ) -> None:
         object.__setattr__(self, "_layer", layer)
         object.__setattr__(self, "edits", edits)
         object.__setattr__(self, "effects", effects)
         object.__setattr__(self, "background", background)
+        object.__setattr__(self, "mask", mask)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._layer, name)
@@ -327,8 +372,6 @@ class CacheEffect(Effect):
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         with self.status._lock:
-            has_mask = self.layer.mask is not None and self.layer.mask.visible
-
             # 1. Se esta view está em modo delta e o renderizador usou Fast-Path (bg_calls == 0):
             if (
                 self.is_delta_mode
@@ -357,17 +400,18 @@ class CacheEffect(Effect):
                 self.status.baked_edits_snapshot = tuple(
                     snapshot_edit(e) for e in self.layer.edits
                 )
+                self.status.baked_mask_snapshot = _snapshot_mask(self.layer)
 
             # 2. Se esta view foi montada para reutilizar o bake de efeitos estáticos:
             if self.use_baked_effects and self.status.baked_effects is not None:
                 return (
                     self.status.baked_effects.crop()
-                    if (has_mask or self.has_dynamic_following)
+                    if self.has_dynamic_following
                     else self.status.baked_effects
                 )
 
-            # 3. Isola o buffer antes de efeitos do usuário ou máscara:
-            if has_mask or self.has_user_effects:
+            # 3. Isola o buffer antes de efeitos do usuário:
+            if self.has_user_effects:
                 return image.crop()
 
             return image
@@ -399,17 +443,12 @@ class CaptureBakedEffectsEffect(Effect):
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         with self.status._lock:
-            has_mask = self.layer.mask is not None and self.layer.mask.visible
             if self.status.baked_effects is None:
                 self.status.baked_effects = image
                 self.status.baked_effects_snapshot = tuple(
                     snapshot_effect(e) for e in self.static_effects
                 )
-            return (
-                image.crop()
-                if (has_mask or self.has_dynamic_following)
-                else image
-            )
+            return image.crop() if self.has_dynamic_following else image
 
 
 def _build_cached_view(
@@ -476,6 +515,11 @@ def _build_cached_view(
         has_user_effects = bool(visible_user_effects)
 
         current_static_snapshot = tuple(snapshot_effect(e) for e in static_effects)
+        current_mask_snapshot = _snapshot_mask(layer)
+        mask_changed = (
+            status.baked_warp is not None
+            and current_mask_snapshot != status.baked_mask_snapshot
+        )
         effects_changed = (
             status.baked_effects is not None
             and current_static_snapshot != status.baked_effects_snapshot
@@ -486,18 +530,31 @@ def _build_cached_view(
             status.baked_warp is not None
             and len(layer.edits) > len(status.baked_edits_snapshot)
         )
+        has_active_mask = current_mask_snapshot is not None
 
-        if matrix_changed or render_key_changed or edits_changed:
+        if (
+            matrix_changed
+            or render_key_changed
+            or edits_changed
+            or mask_changed
+            or (has_new_edits and has_active_mask)
+        ):
             status.release_all()
         elif effects_changed or has_new_edits:
             status.release_effects()
 
-        # 5. Preparar os edits na view (sem mutar layer.edits)
+        # 5. Preparar os edits e máscara na view (sem mutar layer)
         is_delta_mode = status.baked_warp is not None
         if not is_delta_mode:
             view_edits = EditStack(layer.edits)
+            view_mask: Any = layer.mask
         else:
             view_edits = EditStack(layer.edits[len(status.baked_edits_snapshot):])
+            view_mask = (
+                _PassThroughMask(layer.mask)
+                if (layer.mask is not None and layer.mask.visible)
+                else layer.mask
+            )
 
         bg_fn = wrap_background(
             status,
@@ -579,7 +636,7 @@ def _build_cached_view(
                 )
             ])
 
-    return CachedLayerView(layer, view_edits, view_effects, bg_fn)
+    return CachedLayerView(layer, view_edits, view_effects, bg_fn, mask=view_mask)
 
 
 def _unwrap_cache_target(obj: Any) -> Any:
@@ -754,6 +811,8 @@ class LayerCache(AbstractLayerCache):
                     if not is_cacheable_effect(eff):
                         break
                     static_effects.append(eff)
+                if _snapshot_mask(target) != status.baked_mask_snapshot:
+                    return True
                 if status.baked_effects is not None:
                     current_static_snapshot = tuple(
                         snapshot_effect(e) for e in static_effects
@@ -791,6 +850,7 @@ class LayerCache(AbstractLayerCache):
                     snapshot_edit(e) for e in target.edits
                 )
                 status.baked_effects_snapshot = ()
+                status.baked_mask_snapshot = _snapshot_mask(target)
 
     def get_state(self, layer: AbstractLeafLayer) -> LayerFrameState | None:
         """Retorna o estado de cache da camada, se registrada."""

@@ -10,6 +10,8 @@ from anicrop import (
     CanvasRender,
     Document,
     DropShadowEffect,
+    Gradient,
+    GradientOverlayEffect,
     GroupLayer,
     Image,
     ImageFormat,
@@ -525,3 +527,46 @@ def test_stroke_padding_uses_same_uniform_scale_as_apply():
 
     # Escala uniforme = sqrt(4 * 1) = 2.0 -> pad = ceil(4 * 2) + 2 = 10
     assert stroke.get_padding(aniso) == (10, 10, 10, 10)
+
+
+def test_gradient_overlay_anchors_to_visible_content_bbox_despite_prior_padding():
+    """Ensure GradientOverlayEffect maps [0..1] across the visible silhouette bbox, ignoring transparent padding."""
+    padded = Image.new((80, 40), ImageFormat.RGBA, color=(0, 0, 0, 0))
+    padded[10:30, 20:60] = [255, 255, 255, 255]
+    grad = Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=0.0)
+    effect = GradientOverlayEffect(grad, opacity=1.0)
+
+    out = effect.apply(padded, IDENTITY)
+
+    # Pixel centers at x=0 and x=39 of a 40px bbox map to ~0.0125 and ~0.9875 (vs 0.256 / 0.744 without bbox anchoring)
+    assert int(out[20, 20, 0]) >= 250
+    assert int(out[20, 20, 2]) <= 5
+    assert int(out[20, 59, 2]) >= 250
+    assert int(out[20, 59, 0]) <= 5
+    assert int(out[0, 0, 3]) == 0
+
+
+def test_group_content_crop_allows_drop_shadow_to_project_outside_mask():
+    """Ensure industry-standard mask -> effects ordering lets DropShadow project outside a cropped GroupLayer."""
+    doc = Document("GroupCropShadow", 140, 140)
+    group = GroupLayer(name="CroppedGroup")
+    child = Layer(Image.new((100, 100), ImageFormat.RGBA, color=(255, 0, 0, 255)), name="Big")
+    child.x = 20.0
+    child.y = 20.0
+    group.append(child)
+    doc.add(group)
+
+    assert doc.content.crop(group, Region.from_rect(40, 40, 40, 40)) is True
+    group.effects.add(
+        DropShadowEffect(offset=(12, 12), blur=2.0, color=(0, 0, 255, 255), opacity=1.0)
+    )
+
+    out = doc.render()
+
+    # Interior of crop is red
+    assert int(out[60, 60, 0]) == 255
+    # Area outside crop in shadow direction has blue shadow (not clipped away by crop mask)
+    assert int(out[86, 86, 2]) > 200
+    assert int(out[86, 86, 3]) > 200
+    # Area outside crop away from shadow stays transparent
+    assert int(out[25, 25, 3]) == 0

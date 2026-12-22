@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, overload
 import numpy as np
 from ovld import ovld
 
-from anicrop.command import GeometryCommand
+from anicrop.command import FieldSnapshotCommand, GeometryCommand
 from anicrop.container import _NULL_CONTAINER, BaseLayer
 from anicrop.content import TextContentStrategy
 from anicrop.edit_layer import EditLayer, EditStack
@@ -82,6 +82,8 @@ class _TextRenderEdit(EditLayer):
 
     @property
     def local_matrix(self) -> np.ndarray:
+        if self._layer._crop_anchored:
+            return _IDENTITY_3X3
         ox, oy = self._layer.control._offset.top_left
         if ox == 0.0 and oy == 0.0:
             return _IDENTITY_3X3
@@ -146,6 +148,7 @@ class _TextRenderEdit(EditLayer):
             "blend_mode": self.blend_mode,
             "edit_text": self._layer._edit_text.cache_state(),
             "wrap_width": self._layer._active_wrap_width(),
+            "crop_anchored": self._layer._crop_anchored,
             "format": self._layer.format,
             "renderer": id(self._layer._resolve_renderer()),
         }
@@ -164,6 +167,9 @@ class TextLayer(BaseLayer, AbstractTextLayer):
             "region": Track(GeometryCommand),
             "x": Track(GeometryCommand),
             "y": Track(GeometryCommand),
+            "set_crop_anchor": Track(
+                FieldSnapshotCommand.for_fields("_crop_anchored", "_crop_wrap_width")
+            ),
         }
 
     def _init_text_layer(
@@ -184,6 +190,8 @@ class TextLayer(BaseLayer, AbstractTextLayer):
         self.parent = _NULL_CONTAINER
         self._edit_text: EditText = edit_text
         self._renderer_spec: str | AbstractTextRenderer | None = renderer
+        self._crop_anchored: bool = False
+        self._crop_wrap_width: float | None = None
 
         nat_w, nat_h = self._measure_natural()
         if region is not None:
@@ -359,7 +367,16 @@ class TextLayer(BaseLayer, AbstractTextLayer):
     def _resolve_renderer(self) -> AbstractTextRenderer:
         return get_text_renderer(self._renderer_spec)
 
+    def set_crop_anchor(
+        self, anchored: bool, wrap_width: float | None = None
+    ) -> None:
+        """Configure anchored crop mode so cropping slices text in-place without shifting or reflowing."""
+        self._crop_anchored = bool(anchored)
+        self._crop_wrap_width = wrap_width
+
     def _active_wrap_width(self) -> float | None:
+        if self._crop_anchored:
+            return self._crop_wrap_width
         if self.is_auto_size:
             return None
         return round(float(self.control.frame.region.width), 2)
@@ -491,19 +508,45 @@ class TextLayer(BaseLayer, AbstractTextLayer):
                 clipped[0:copy_h, 0:copy_w] = rendered[0:copy_h, 0:copy_w]
                 rendered = clipped
 
+        target_region = (
+            self.region
+            if not self.is_auto_size
+            else Region.from_rect(
+                self.region.x.start,
+                self.region.y.start,
+                max(self.region.width, rendered.width / safe_scale),
+                max(self.region.height, rendered.height / safe_scale),
+            )
+        )
         layer = Layer(
-            rendered,
+            target_region,
             opacity=self.opacity,
             blend_mode=self.blend_mode,
             name=self.name,
+            format=rendered.format,
+        )
+        inv_scale = 1.0 / safe_scale
+        scale_mat = (
+            np.identity(3, dtype=np.float64)
+            if math.isclose(safe_scale, 1.0, rel_tol=1e-9)
+            else mat_scale(inv_scale, inv_scale)
+        )
+        ox, oy = self.control._offset.top_left
+        edit_matrix = (
+            mat_translation(ox, oy) @ scale_mat
+            if (self._crop_anchored and (ox != 0.0 or oy != 0.0))
+            else scale_mat
+        )
+        layer.edits.add(
+            EditLayer(
+                rendered,
+                Region.from_size(*rendered.size),
+                matrix=edit_matrix,
+                blend_mode=BlendMode.NORMAL,
+                name=self.name,
+            )
         )
         layer.visible = self.visible
-        layer.region = Region.from_rect(
-            self.region.x.start,
-            self.region.y.start,
-            rendered.width,
-            rendered.height,
-        )
         layer.transform.copy_from(self.transform)
 
         if self._mask is not None:
