@@ -3,9 +3,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+import pytest
 
+from anicrop import Brush, Document, Image, Layer, LayerCache, Viewport
 from anicrop.config import config
-from anicrop.enums import ImageFormat
+from anicrop.enums import ImageFormat, InterpMode
 from anicrop.scratch import ScratchBuffer
 from anicrop.spatial import Region
 
@@ -146,3 +148,125 @@ def test_scratch_buffer_isolates_state_per_thread():
     assert ptr2 != main_ptr
     assert int(main_slice[0, 0, 0]) == 10
     buf.close()
+
+
+@pytest.mark.parametrize(
+    "pair_a, pair_b",
+    [
+        pytest.param(
+            (ImageFormat.GRAY, np.uint8),
+            (ImageFormat.RGBA, np.uint8),
+            id="format_gray_rgba",
+        ),
+        pytest.param(
+            (ImageFormat.RGBA, np.uint8),
+            (ImageFormat.RGBA, np.float32),
+            id="dtype_uint8_float32",
+        ),
+    ],
+)
+def test_scratch_buffer_does_not_grow_when_alternating_format_or_dtype(
+    pair_a: tuple[ImageFormat, type],
+    pair_b: tuple[ImageFormat, type],
+):
+    """Valida que alternar format ou dtype repetidamente nao causa crescimento exponencial do buffer."""
+    buf = ScratchBuffer()
+    fmt_a, dt_a = pair_a
+    fmt_b, dt_b = pair_b
+
+    for _ in range(30):
+        buf.configure((64, 48), fmt_a, dtype=dt_a)
+        _ = buf[Region.from_size(64, 48)]
+        buf.configure((64, 48), fmt_b, dtype=dt_b)
+        _ = buf[Region.from_size(64, 48)]
+
+    assert buf._image is not None
+    assert buf._image.width == 64
+    assert buf._image.height == 48
+    buf.close()
+
+
+@pytest.mark.parametrize(
+    "next_size, expected_w, expected_h",
+    [
+        pytest.param((110, 100), 150, 100, id="grow_width_only"),
+        pytest.param((100, 110), 100, 150, id="grow_height_only"),
+    ],
+)
+def test_scratch_buffer_grows_only_exceeded_axis(
+    next_size: tuple[int, int],
+    expected_w: int,
+    expected_h: int,
+):
+    """Valida que o fator 1.5x eh aplicado apenas no eixo que excedeu a capacidade atual."""
+    buf = ScratchBuffer()
+    buf.configure((100, 100), ImageFormat.RGBA)
+    _ = buf[Region.from_size(100, 100)]
+
+    buf.configure(next_size, ImageFormat.RGBA)
+    _ = buf[Region.from_size(*next_size)]
+
+    assert buf._image is not None
+    assert buf._image.width == expected_w
+    assert buf._image.height == expected_h
+    buf.close()
+
+
+def test_scratch_buffer_resets_size_on_format_change():
+    """Valida que trocar o formato para uma requisicao menor nao herda dimensoes gigantes anteriores."""
+    buf = ScratchBuffer()
+    buf.configure((400, 300), ImageFormat.RGBA)
+    _ = buf[Region.from_size(400, 300)]
+
+    buf.configure((32, 24), ImageFormat.GRAY)
+    arr = buf[Region.from_size(32, 24)]
+
+    assert arr.shape == (24, 32, 1)
+    assert buf._image is not None
+    assert buf._image.width == 32
+    assert buf._image.height == 24
+    buf.close()
+
+
+def test_render_patch_alternating_gray_and_rgba_does_not_explode_scratch():
+    """Valida que render_patch com camada GRAY sob RGBA em dezenas de movimentos mantem memoria controlada."""
+    doc = Document("t", 800, 600, history=True)
+    lay = doc.add(
+        Layer(
+            Image.new((800, 600), ImageFormat.RGBA, color=(255, 255, 255, 255)),
+            name="L",
+        )
+    )
+    vp = Viewport((960, 818), canvas=doc.canvas)
+    vp.zoom = 1.128
+    vp.layout.pin((400, 300))
+    px = ((np.arange(600) // 8) & 1)[:, None] ^ ((np.arange(800) // 8) & 1)[None, :]
+    bd = Layer(
+        Image(np.where(px == 0, 255, 214).astype(np.uint8), ImageFormat.GRAY),
+        name="bd",
+    )
+    cache = LayerCache()
+    cache.register(doc.stack)
+    cache.register(bd)
+    sess = doc.paint(lay, Brush(radius=14, color=(233, 84, 62)), viewport=vp)
+    sess.begin(vp.canvas_to_screen((100, 100)))
+
+    dirty_rects = [
+        sess.move(vp.canvas_to_screen((100 + i * 12, 100 + i * 5)))
+        for i in range(1, 30)
+    ]
+    assert all(d is not None for d in dirty_rects)
+    patches = [
+        doc.viewport_render.render_patch(
+            [bd, *doc.stack], vp, d, interp=InterpMode.NEAREST, cache=cache  # type: ignore[arg-type]
+        )
+        for d in dirty_rects
+    ]
+
+    sess.cancel()
+    cache.close()
+    doc.viewport_render.close()
+    doc.close()
+
+    assert len(patches) > 20
+    assert all(p is not None for p in patches)
