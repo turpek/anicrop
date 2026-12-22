@@ -686,15 +686,25 @@ class GradientOverlayEffect(Effect):
         return (0, 0, 0, 0)
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
-        """Aplica o gradiente em source-atop preservando o canal alfa original."""
+        """Aplica o gradiente em source-atop ancorado na bbox do conteúdo visível."""
         if not self.visible or self._opacity <= 0.0:
             return image
 
         src_c, src_a = _unpack_image(image)
-        grad_rgb, grad_a = self._gradient.sample_rgba_float(image.width, image.height)
+        ys, xs = np.nonzero(src_a > 0.0)
+        if ys.size == 0:
+            return image
+
+        y0, y1 = int(ys.min()), int(ys.max()) + 1
+        x0, x1 = int(xs.min()), int(xs.max()) + 1
+        grad_rgb, grad_a = self._gradient.sample_rgba_float(x1 - x0, y1 - y0)
         grad_c = _rgb_float_to_format(grad_rgb, image.format)
         mix = np.clip(grad_a * self._opacity, 0.0, 1.0)[..., None]
-        out_c = src_c * (1.0 - mix) + grad_c * mix
+
+        out_c = src_c.copy()
+        out_c[y0:y1, x0:x1] = (
+            src_c[y0:y1, x0:x1] * (1.0 - mix) + grad_c * mix
+        )
         return _pack_image(out_c, src_a, image.format, image.dtype)
 
     def merge(self, other: Effect, matrix: np.ndarray) -> Effect | None:

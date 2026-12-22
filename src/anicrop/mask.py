@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import cv2
@@ -9,11 +10,30 @@ from anicrop.color import cast_to_dtype, convert_image_format, dtype_max_value
 from anicrop.command import SliceCommand
 from anicrop.edit_layer import EditLayer
 from anicrop.effect import Effect
-from anicrop.enums import BlendMode, ImageFormat
+from anicrop.enums import BlendMode, ImageFormat, InterpMode
 from anicrop.history import Track
 from anicrop.image import Image
 from anicrop.spatial import Region, rect_to_region
 from anicrop.transform import calculate_new_rect
+
+
+def _zero_outside_region(image: Image, region: Region) -> None:
+    """Zero out all channels outside region so non-inverted masks clear surrounding padding."""
+    x0, y0 = region.top_left.to_int()
+    dw, dh = region.size.to_int()
+    x1 = min(image.width, x0 + dw)
+    y1 = min(image.height, y0 + dh)
+    x0 = max(0, x0)
+    y0 = max(0, y0)
+    arr = image[...]
+    if y0 > 0:
+        arr[:y0, :] = 0
+    if y1 < image.height:
+        arr[y1:, :] = 0
+    if x0 > 0:
+        arr[y0:y1, :x0] = 0
+    if x1 < image.width:
+        arr[y0:y1, x1:] = 0
 
 
 class Mask(EditLayer, Effect):
@@ -125,6 +145,28 @@ class Mask(EditLayer, Effect):
         alpha = target_image[..., -1].astype(np.float32)
         target_image[..., -1] = cast_to_dtype(alpha * luma_factor, target_image.dtype)
         return target_image
+
+    def apply_to_frame(
+        self,
+        image: Image,
+        frame: Any,
+        render_fn: Callable[..., tuple[Image, Region] | None],
+        interp: InterpMode = InterpMode.LANCZOS,
+    ) -> Image:
+        """Render and apply this mask to image for the given frame."""
+        mask_result = render_fn(self, frame, interp=interp)
+        if mask_result is not None:
+            mask_image, dst_local = mask_result
+            if not image.has_alpha:
+                image = image.to_format(image.format.with_alpha)
+            self.apply_modulation(image.view(dst_local), mask_image)
+            if not self.invert:
+                _zero_outside_region(image, dst_local)
+        elif not self.invert:
+            if not image.has_alpha:
+                image = image.to_format(image.format.with_alpha)
+            image[...][...] = 0
+        return image
 
     def modulate_blend(self, original: Image, filtered: Image) -> Image:
         """Interpola linearmente entre a imagem original e a filtrada usando o mapa de luminância da máscara."""

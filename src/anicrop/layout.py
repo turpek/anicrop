@@ -339,7 +339,8 @@ class TextLayoutStrategy(LayoutStrategy):
         if auto_size:
             if self.target.is_auto_size:
                 return False
-            self.target.frame = TextGeometry(self.target, self.target.region)
+            self.target.set_crop_anchor(False, None)
+            self.target.frame = TextGeometry(self.target, self.target.control.base.region)
             return True
 
         local_roi = self.target.local_content_region()
@@ -434,7 +435,7 @@ class ShapeLayoutStrategy(LayoutStrategy):
         if auto_size:
             if self.target.is_auto_size:
                 return False
-            self.target.frame = ShapeGeometry(self.target, self.target.region)
+            self.target.frame = ShapeGeometry(self.target, self.target.control.base.region)
             return True
 
         local_roi = self.target.local_content_region()

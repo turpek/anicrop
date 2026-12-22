@@ -90,10 +90,7 @@ class _ShapeRenderEdit(EditLayer):
 
     @property
     def local_matrix(self) -> np.ndarray:
-        ox, oy = self._layer.control._offset.top_left
-        if ox == 0.0 and oy == 0.0:
-            return _IDENTITY_3X3
-        return mat_translation(-ox, -oy)
+        return _IDENTITY_3X3
 
     def _rasterize_cached(self, scale: float) -> Image:
         s = _quantize_shape_scale(scale)
@@ -321,21 +318,43 @@ class ShapeLayer(BaseLayer, AbstractShapeLayer):
         return Image.new(size, format, color=(0, 0, 0, 0), dtype=dtype)
 
     def rasterize(self, scale: float = 1.0, dtype: Any = None) -> Layer:
-        """Converte a ShapeLayer em uma Layer raster independente preservando transform, máscara e efeitos."""
-        target_dtype = np.uint8 if dtype is None else np.dtype(dtype)
+        """Converte a ShapeLayer em uma Layer raster independente com supersampling preservando tamanho físico, transform, máscara e efeitos."""
+        safe_scale = max(0.1, float(scale))
+        target_dtype = np.dtype(np.uint8 if dtype is None else dtype)
         rendered = self._edit_shape.render(
-            scale=scale,
+            scale=safe_scale,
             format=self._format,
             dtype=target_dtype,
         )
         raster = Layer(
-            rendered,
+            self.region,
             opacity=self.opacity,
             blend_mode=self.blend_mode,
             name=self.name,
+            format=rendered.format,
+        )
+        inv_scale = 1.0 / safe_scale
+        scale_mat = (
+            np.identity(3, dtype=np.float64)
+            if math.isclose(safe_scale, 1.0, rel_tol=1e-9)
+            else mat_scale(inv_scale, inv_scale)
+        )
+        ox, oy = self.control._offset.top_left
+        edit_matrix = (
+            scale_mat
+            if (ox == 0.0 and oy == 0.0)
+            else (mat_translation(ox, oy) @ scale_mat)
+        )
+        raster.edits.add(
+            EditLayer(
+                rendered,
+                Region.from_size(*rendered.size),
+                matrix=edit_matrix,
+                blend_mode=BlendMode.NORMAL,
+                name=self.name,
+            )
         )
         raster.visible = self.visible
-        raster.region = self.region
         raster.transform.copy_from(self.transform)
         if self.mask is not None:
             raster._mask = _clone_mask_for_raster(self.mask)

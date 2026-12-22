@@ -790,3 +790,45 @@ def test_renderer_fixed_box_max_width_parity_across_alignments(
     assert measured_w == pytest.approx(240.0)
     assert rendered.width == 240
     assert rendered_2x.width == 480
+
+
+def test_text_layer_content_crop_anchors_text_combines_mask_and_undoes_atomically():
+    """Ensure TextLayer.content.crop slices in-place, preserves existing mask, and undoes cleanly."""
+    doc = Document("TextCrop", 240, 100, history=True)
+    text = doc.add_text("ABCDEF", name="lbl", font_size=36, color=(255, 255, 255, 255))
+    full_w = text.region.width
+    half_x = round(full_w * 0.5)
+
+    mask_arr = np.full((100, 240), 255, dtype=np.uint8)
+    mask_arr[:12, :] = 0
+    text.set_mask(Image(mask_arr, ImageFormat.GRAY), Region.from_size(240, 100))
+
+    before = doc.render()[...].copy()
+    crop_box = Region.from_rect(half_x, 0.0, full_w - half_x, text.region.height)
+    assert doc.content.crop(text, crop_box) is True
+    after = doc.render()[...].copy()
+
+    assert np.all(after[:, :half_x, 3] == 0)
+    assert np.all(after[:12, :, 3] == 0)
+    np.testing.assert_array_equal(
+        after[12:int(text.region.height), half_x:int(full_w)],
+        before[12:int(text.region.height), half_x:int(full_w)],
+    )
+
+    doc.history.undo()
+    reverted = doc.render()[...].copy()
+    np.testing.assert_array_equal(reverted, before)
+
+
+def test_text_layer_rasterize_supersamples_preserving_canvas_size():
+    """Ensure TextLayer.rasterize(scale=2.0) keeps physical Canvas region while storing 2x pixels."""
+    text = TextLayer("Hi", font_size=28, color=(255, 200, 0, 255))
+    text.region += (10, 20)
+
+    raster_2x = text.rasterize(scale=2.0)
+
+    assert raster_2x.region.top_left == text.region.top_left
+    assert raster_2x.region.width == pytest.approx(text.region.width, abs=1.0)
+    assert raster_2x.region.height == pytest.approx(text.region.height, abs=1.0)
+    assert raster_2x.edits[0].image.width >= int(text.region.width * 1.8)
+    assert raster_2x.edits[0].local_matrix[0, 0] == pytest.approx(0.5)

@@ -365,3 +365,18 @@ def test_freeze_geometry_concorrente_entre_threads():
     assert still_frozen_after_first_exit == [True]
     assert layer.base._freeze_depth == 0
     assert layer.base._resolve_matrix == layer.base._direct_matrix
+
+
+def test_group_geometry_ignores_hidden_children_and_falls_back_when_all_hidden():
+    """Ensure GroupGeometry excludes hidden children from bounds unless all children are hidden."""
+    group = GroupLayer(name="G")
+    small = Layer(make_image_mock(20, 20), name="Small")
+    big = Layer(make_image_mock(100, 100), name="Big")
+    big.visible = False
+    group.append(small)
+    group.append(big)
+
+    assert group.global_region == Region.from_rect(0, 0, 20, 20)
+
+    small.visible = False
+    assert group.global_region == Region.from_rect(0, 0, 100, 100)

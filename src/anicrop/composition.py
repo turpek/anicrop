@@ -130,6 +130,8 @@ def clone_text_layer(layer: TextLayer) -> TextLayer:
         )
 
     cloned.visible = layer.visible
+    cloned._crop_anchored = layer._crop_anchored
+    cloned._crop_wrap_width = layer._crop_wrap_width
     cloned.transform.copy_from(layer.transform)
 
     if layer.mask is not None:

@@ -278,15 +278,26 @@ def test_layer_cache_with_effects_and_mask_preserves_baked_warp():
     renderer = CanvasRender()
     canvas = Canvas(layer.global_region)
 
-    # Renderiza com cache
-    renderer.render_scene([layer], canvas, cache=cache)
+    # Renderiza com cache (frio e quente) e compara com render limpo
+    out_cold = renderer.render_scene([layer], canvas, cache=cache)
+    out_warm = renderer.render_scene([layer], canvas, cache=cache)
+    out_clean = renderer.render_scene([layer], canvas)
     status = cache.get_state(layer)
 
     assert status is not None
     assert status.baked_warp is not None
     assert status.baked_effects is not None
-    assert np.all(status.baked_warp[..., 3] == 255)
-    assert np.all(status.baked_effects[..., 3] == 255)
+    assert np.all(status.baked_warp[..., 3] == 128)
+    assert np.all(status.baked_effects[..., 3] == 128)
+    np.testing.assert_array_equal(out_cold[...], out_clean[...])
+    np.testing.assert_array_equal(out_warm[...], out_clean[...])
+
+    # Mutar a mascara invalida o cache e re-renderiza batendo com o render limpo
+    layer.mask[...] = 255
+    assert cache.is_dirty(layer) is True
+    out_after = renderer.render_scene([layer], canvas, cache=cache)
+    out_after_clean = renderer.render_scene([layer], canvas)
+    np.testing.assert_array_equal(out_after[...], out_after_clean[...])
 
 
 class CountingDynamicEffect(Effect):

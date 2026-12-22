@@ -513,20 +513,15 @@ def apply_post_processing(
     frame: BaseFrame,
     interp: InterpMode = InterpMode.LANCZOS,
 ) -> Image:
-    """Aplica a fila de efeitos e a modulação de máscara sobre a imagem rasterizada de uma camada ou grupo."""
+    """Apply mask modulation before effects (mask -> effects)."""
     image = target_image
+
+    if base.mask is not None and base.mask.visible:
+        image = base.mask.apply_to_frame(image, frame, render_edit, interp=interp)
 
     for effect in base.effects:
         if effect.visible:
             image = effect.apply(image, frame.matrix)
-
-    if base.mask is not None and base.mask.visible:
-        mask_result = render_edit(base.mask, frame, interp=interp)
-        if mask_result is not None:
-            mask_image, dst_local = mask_result
-            if not image.has_alpha:
-                image = image.to_format(image.format.with_alpha)
-            base.mask.apply_modulation(image.view(dst_local), mask_image)
 
     return image
 
