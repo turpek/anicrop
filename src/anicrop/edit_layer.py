@@ -95,9 +95,12 @@ class EditLayer(ABC):
 
     def cache_state(self) -> dict[str, Any]:
         """Retorna estado observável para cache incremental."""
+        mat = np.ascontiguousarray(self.local_matrix + 0.0, dtype=np.float64)
         return {
             "visible": self.visible,
             "blend_mode": self.blend_mode,
+            "region": self._region,
+            "local_matrix": mat.tobytes(),
         }
 
     def close(self) -> None:
