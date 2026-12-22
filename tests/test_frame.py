@@ -520,3 +520,17 @@ def test_canvas_frame_expand_bounds_with_effects_padding():
 
     assert frame.bounds == Region.from_rect(175, 190, 140, 130)
     assert frame.dst_region == Region.from_rect(175, 190, 140, 130)
+
+
+def test_canvas_frame_local_true_with_visible_mask_preserves_dst_region():
+    """Valida que CanvasFrame com local=True projeta mascara em espaco global sem descartar camada visivel."""
+    canvas = Canvas.from_size(300, 300)
+    layer = make_layer(w=80, h=60, x=0, y=0)
+    layer.transform.translate(100, 120)
+    mask_img = Image(np.full((60, 80, 1), 255, dtype=np.uint8), ImageFormat.GRAY)
+    layer.set_mask(mask_img, Region.from_rect(100, 120, 80, 60))
+
+    frame = CanvasFrame(layer, canvas, local=True)
+
+    assert frame.dst_region == Region.from_rect(0, 0, 80, 60)
+    assert frame.src_region == Region.from_rect(0, 0, 80, 60)

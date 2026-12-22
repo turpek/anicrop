@@ -30,6 +30,7 @@ from anicrop.render import (
 )
 from anicrop.scratch import ScratchBuffer
 from anicrop.spatial import Region
+from anicrop.style import DropShadowEffect
 from anicrop.transform import TransformRel, mat_translation
 from anicrop.viewport import Viewport
 
@@ -1445,3 +1446,120 @@ def test_concurrent_multi_thread_render_with_separate_caches_matches_reference()
     assert np.array_equal(results_c[1], ref_canvas[...])
     assert np.array_equal(results_v[0], ref_viewport[...])
     assert np.array_equal(results_v[1], ref_viewport[...])
+
+
+def test_generate_opacity_mask_non_square_target_size_and_zero_viewport():
+    """Valida que generate_opacity_mask aloca (h, w) em target_size nao quadrado e guarda viewport nula."""
+    img = make_img(100, 50, (255, 0, 0, 255))
+    mask = generate_opacity_mask(
+        img,
+        Region.from_size(100, 50),
+        viewport_size=(100.0, 50.0),
+        target_size=(64.0, 32.0),
+    )
+
+    assert mask.shape == (32, 64)
+    assert np.all(mask == 255)
+
+    zero_mask = generate_opacity_mask(
+        img,
+        Region.from_size(100, 50),
+        viewport_size=(0.0, 50.0),
+        target_size=(64.0, 32.0),
+    )
+    assert zero_mask.shape == (32, 64)
+    assert np.all(zero_mask == 0)
+
+
+def test_group_layer_promotes_format_and_dtype_across_mixed_children():
+    """Valida que GroupLayer preserva canais de cor (GRAY sobre RGBA) e promocao de dtype entre filhos."""
+    rgba_child = make_layer(100, 100, color=(255, 40, 20, 255))
+    gray_patch = Layer(
+        Image(np.full((40, 40, 1), 200, dtype=np.uint8), ImageFormat.GRAY),
+        name="GrayTop",
+    )
+    group = GroupLayer()
+    group.append(rgba_child)
+    group.append(gray_patch)
+
+    renderer = CanvasRender()
+    result = renderer.render_layer(group)
+
+    assert result is not None
+    assert result.format == ImageFormat.RGBA
+    np.testing.assert_array_equal(result[80, 80], [255, 40, 20, 255])
+
+    f32_child = Layer(
+        Image(np.full((40, 40, 4), [0.5, 0.25, 0.75, 1.0], dtype=np.float32), ImageFormat.RGBA),
+        name="F32",
+    )
+    mixed_group = GroupLayer()
+    mixed_group.append(rgba_child)
+    mixed_group.append(f32_child)
+
+    mixed_out = renderer.render_layer(mixed_group)
+    assert mixed_out is not None
+    assert mixed_out.dtype == np.float32
+
+
+def test_flatten_edits_and_cache_promote_dtype_across_edits():
+    """Valida que _flatten_edits e LayerCache promovem dtype de uint8 para float32 quando ha edit float32."""
+    layer = Layer(make_img(40, 40, (100, 0, 0, 255)))
+    f32_patch = Image(
+        np.full((20, 20, 4), [0.0, 0.5, 0.25, 1.0], dtype=np.float32),
+        ImageFormat.RGBA,
+    )
+    layer.add_edit(f32_patch, Region.from_rect(10, 10, 20, 20))
+
+    renderer = CanvasRender()
+    direct = renderer.render_layer(layer)
+    assert direct is not None
+    assert direct.dtype == np.float32
+
+    cache = LayerCache()
+    cache.register(layer)
+    cached = renderer.render_layer(layer, cache=cache)
+    cache.close()
+    assert cached is not None
+    assert cached.dtype == np.float32
+
+
+def test_viewport_render_patch_uses_screen_space_when_panned_and_zoomed():
+    """Valida que ViewportRender.render_patch recorta no espaco de tela mesmo com pan e zoom ativos."""
+    canvas = Canvas.from_size(200, 200)
+    layer = make_layer(200, 200, color=(20, 180, 90, 255))
+    vp = Viewport((100, 100), canvas=canvas)
+    vp.zoom = 2.0
+    vp.region = Region.from_rect(50, 50, 50, 50)
+
+    renderer = ViewportRender()
+    full = renderer.render_scene([layer], vp)
+    patch_region = Region.from_rect(0, 0, 50, 50)
+    patch = renderer.render_patch([layer], vp, patch_region)
+
+    assert patch is not None
+    assert patch.size == (50, 50)
+    np.testing.assert_array_equal(patch[...], full[patch_region])
+
+
+def test_fit_group_with_expansive_effect_clips_children_to_frame_without_leaking():
+    """Valida que grupo com FitGroupGeometry e DropShadowEffect recorta filhos na moldura sem vazar no padding."""
+    canvas = Canvas.from_size(220, 220, bg_color=(0, 0, 0, 0))
+    child = make_layer(200, 200, color=(255, 0, 0, 255))
+    group = GroupLayer()
+    group.append(child)
+    group.layout.fit(Region.from_rect(60, 60, 80, 80))
+    group.effects.add(
+        DropShadowEffect(offset=(12.0, 12.0), blur=2.0, color=(0, 0, 255, 255))
+    )
+
+    renderer = CanvasRender()
+    out = renderer.render_scene([group], canvas)
+
+    # Interior da moldura tem o filho vermelho
+    np.testing.assert_array_equal(out[100, 100], [255, 0, 0, 255])
+    # Margem superior-esquerda fora da moldura nao vaza vermelho do filho
+    assert int(out[55, 55, 0]) == 0
+    # Margem inferior-direita fora da moldura tem sombra azul, sem vazamento vermelho do filho
+    assert int(out[146, 146, 0]) == 0
+    assert int(out[146, 146, 2]) > 150

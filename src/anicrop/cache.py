@@ -55,9 +55,11 @@ def _matrix_distortion_bytes(matrix: np.ndarray) -> bytes:
 
 
 def _resolve_layer_dtype(layer: AbstractLeafLayer) -> np.dtype:
-    for edit in layer.edits:
-        if edit.visible:
-            return edit.image.dtype
+    dtypes = [edit.image.dtype for edit in layer.edits if edit.visible]
+    if any(np.issubdtype(np.dtype(d), np.floating) for d in dtypes):
+        return np.dtype(np.float32)
+    if any(np.dtype(d) == np.dtype(np.uint16) for d in dtypes):
+        return np.dtype(np.uint16)
     return np.dtype(np.uint8)
 
 
