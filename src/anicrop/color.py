@@ -138,9 +138,9 @@ def color_rgba_to_format_float(
 
 
 def unpack_channels_float(
-    data: np.ndarray, fmt: ImageFormat
+    data: np.ndarray, fmt: ImageFormat, *, clip: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extrai cor em straight alpha float32 [0, 1] e canal alfa 2D float32 [0, 1]."""
+    """Extrai cor em straight alpha float32 e canal alfa 2D float32 [0, 1]."""
     max_val = dtype_max_value(data.dtype)
     data_f = data.astype(np.float32) / max_val
     h, w = data_f.shape[:2]
@@ -151,14 +151,14 @@ def unpack_channels_float(
         if fmt.is_premultiplied:
             safe_a = np.where(alpha[..., None] > 1e-7, alpha[..., None], 1.0)
             color = np.where(alpha[..., None] > 1e-7, color / safe_a, 0.0)
-        return np.clip(color, 0.0, 1.0), alpha
+        return (np.clip(color, 0.0, 1.0) if clip else color), alpha
 
     if fmt == ImageFormat.RGBX:
         color = data_f[..., :3]
     else:
         color = data_f
     alpha = np.ones((h, w), dtype=np.float32)
-    return np.clip(color, 0.0, 1.0), alpha
+    return (np.clip(color, 0.0, 1.0) if clip else color), alpha
 
 
 def pack_channels_float(
@@ -166,11 +166,17 @@ def pack_channels_float(
     alpha_f32: np.ndarray,
     fmt: ImageFormat,
     dtype: np.dtype,
+    *,
+    clip: bool = True,
 ) -> np.ndarray:
-    """Empacota cor straight alpha [0, 1] e alfa [0, 1] no formato e dtype desejados."""
+    """Empacota cor straight alpha e alfa [0, 1] no formato e dtype desejados."""
     max_val = dtype_max_value(dtype)
     alpha_c = np.clip(alpha_f32, 0.0, 1.0)
-    color_c = np.clip(color_straight_f32, 0.0, 1.0)
+    color_c = (
+        np.clip(color_straight_f32, 0.0, 1.0)
+        if clip or not np.issubdtype(dtype, np.floating)
+        else np.maximum(color_straight_f32, 0.0)
+    )
 
     if fmt.has_alpha:
         if fmt.is_premultiplied:
@@ -183,6 +189,8 @@ def pack_channels_float(
         combined = color_c
 
     if np.issubdtype(dtype, np.floating):
+        if not clip:
+            return combined.astype(dtype)
         return cast_to_dtype(combined, dtype)
     return cast_to_dtype(combined * max_val, dtype)
 

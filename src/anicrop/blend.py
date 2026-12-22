@@ -932,6 +932,10 @@ def _add_fn(b: np.ndarray, s: np.ndarray) -> np.ndarray:
     return np.minimum(1.0, b + s)
 
 
+_BGR_FORMATS = frozenset({ImageFormat.BGR, ImageFormat.BGRA})
+_RGB_FORMATS = frozenset({ImageFormat.RGB, ImageFormat.RGBA, ImageFormat.PRGBA, ImageFormat.RGBX})
+
+
 def _blend_separable(
     base: Image,
     overlay: Image,
@@ -940,8 +944,16 @@ def _blend_separable(
     formula: Callable[[np.ndarray, np.ndarray], np.ndarray],
 ) -> Image:
     """Despacha blend separável W3C para Cython (quando compatível) ou fallback NumPy."""
+    opacity = min(1.0, max(0.0, float(opacity)))
     if opacity <= 0.0:
         return base
+
+    if (
+        (base.format in _BGR_FORMATS and overlay.format in _RGB_FORMATS)
+        or (base.format in _RGB_FORMATS and overlay.format in _BGR_FORMATS)
+    ):
+        target_fmt = base.format.with_alpha if overlay.has_alpha else base.format.without_alpha
+        overlay = overlay.to_format(target_fmt)
 
     base_arr = base[...]
     overlay_arr = overlay[...]

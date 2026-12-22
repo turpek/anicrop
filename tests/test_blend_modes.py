@@ -295,3 +295,28 @@ def test_native_blend_separable_rejects_invalid_mode_and_non_contiguous():
         _cy_blend_separable(arr, arr, 10, 1.0)
     with pytest.raises(ValueError, match="contíguo por linha"):
         _cy_blend_separable(arr[:, ::2, :], arr[:, ::2, :], 0, 1.0)
+
+
+def test_blend_separable_harmonizes_rgba_with_bgra_channel_order():
+    """Valida que blend separavel converte BGRA sobre RGBA sem trocar canais R e B."""
+    base = Image(np.full((4, 4, 4), [0, 0, 0, 255], dtype=np.uint8), ImageFormat.RGBA)
+    # Vermelho puro em BGRA: B=0, G=0, R=255, A=255
+    overlay_bgra = Image(
+        np.full((4, 4, 4), [0, 0, 255, 255], dtype=np.uint8), ImageFormat.BGRA
+    )
+
+    BLEND_MODE[BlendMode.SCREEN](base, overlay_bgra, 1.0)
+
+    np.testing.assert_array_equal(base[0, 0], [255, 0, 0, 255])
+
+
+def test_blend_separable_clamps_opacity_above_one():
+    """Valida que opacity > 1.0 em blend separavel e clampada a 1.0."""
+    base_1 = Image(np.full((4, 4, 4), [100, 100, 100, 255], dtype=np.uint8), ImageFormat.RGBA)
+    base_2 = Image(base_1[...].copy(), ImageFormat.RGBA)
+    over = Image(np.full((4, 4, 4), [200, 50, 20, 128], dtype=np.uint8), ImageFormat.RGBA)
+
+    BLEND_MODE[BlendMode.SCREEN](base_1, over, 1.0)
+    BLEND_MODE[BlendMode.SCREEN](base_2, over, 3.5)
+
+    np.testing.assert_array_equal(base_1[...], base_2[...])
