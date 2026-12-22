@@ -767,20 +767,39 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         image = apply_post_processing(image, layer, frame, interp)
         return image
 
-    def render_scene(
+    def _compose(
         self,
         container: Sequence[BaseLayer] | Container,
         surface: SurfaceProtocol,
-        format: ImageFormat = ImageFormat.RGBA,
-        interp: InterpMode = InterpMode.LANCZOS,
-        cache: AbstractLayerCache | None = None,
+        target_size: Point | tuple[float, float],
+        format: ImageFormat,
+        interp: InterpMode,
+        cache: AbstractLayerCache | None,
+        *,
+        effective_region: Region | None = None,
+        dst: Image | None = None,
+        clear: bool = True,
     ) -> Image:
-        with freeze_geometry(container):
-            render_nodes = (
-                cache.wrap(container, surface=surface)
-                if cache is not None
-                else container
+        """Prepare target buffer, traverse scene (full or patch), and blend into destination."""
+        if dst is not None:
+            composition = dst
+            if clear:
+                composition.fill(surface.bg_color)
+        else:
+            composition = Image.new(
+                target_size,
+                format,
+                color=surface.bg_color,
+                dtype=surface.dtype,
             )
+
+        with freeze_geometry(container):
+            if cache is None:
+                render_nodes = container
+            elif effective_region is not None:
+                render_nodes = cache.wrap(container, effective_region, surface=surface)
+            else:
+                render_nodes = cache.wrap(container, surface=surface)
             traverser = SceneTraverser(
                 self,
                 surface,
@@ -788,19 +807,59 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
                 interp=interp,
                 target_size=self._target_size,
             )
-            images = traverser.traverse(render_nodes)
-
-            composition = Image.new(
-                surface.size,
-                format,
-                color=surface.bg_color,
-                dtype=surface.dtype,
-            )
+            images = traverser.traverse(render_nodes, effective_region)
             return blend_rendered_images(reversed(images), composition)
+
+    def render_scene(
+        self,
+        container: Sequence[BaseLayer] | Container,
+        surface: SurfaceProtocol,
+        format: ImageFormat = ImageFormat.RGBA,
+        interp: InterpMode = InterpMode.LANCZOS,
+        cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
+    ) -> Image:
+        if dst is not None:
+            expected_size = self._surface_region(surface).to_int().size.to_int()
+            if dst.size != expected_size:
+                raise ValueError(
+                    f"Expected dst size {expected_size}, got {dst.size}."
+                )
+        return self._compose(
+            container,
+            surface,
+            surface.size,
+            format,
+            interp,
+            cache,
+            dst=dst,
+            clear=clear,
+        )
 
     def _surface_region(self, surface: SurfaceProtocol) -> Region:
         """Retorna a região de superfície no espaço de coordenadas de saída do renderizador."""
         return surface.region
+
+    @staticmethod
+    def _resolve_patch_target(
+        dst: Image,
+        surf_region: Region,
+        effective_region: Region,
+    ) -> Image:
+        """Resolve a patch destination view from either a full-surface or patch-sized Image."""
+        surf_size = surf_region.to_int().size.to_int()
+        patch_size = effective_region.to_int().size.to_int()
+        if dst.size == surf_size:
+            local_region = surf_region.overlap_with(effective_region)
+            return dst.view(local_region)
+        if dst.size == patch_size:
+            return dst
+        raise ValueError(
+            f"Expected dst size {surf_size} (surface) or {patch_size} (patch), "
+            f"got {dst.size}."
+        )
 
     def render_patch(
         self,
@@ -810,34 +869,31 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         format: ImageFormat = ImageFormat.RGBA,
         interp: InterpMode = InterpMode.LANCZOS,
         cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
     ) -> Image | None:
         surf_region = self._surface_region(surface)
         if not surf_region.overlaps(view_region):
             return None
 
         effective_region = surf_region & view_region
-        with freeze_geometry(container):
-            render_nodes = (
-                cache.wrap(container, effective_region, surface=surface)
-                if cache is not None
-                else container
-            )
-            traverser = SceneTraverser(
-                self,
-                surface,
-                self.frame_cls,
-                interp=interp,
-                target_size=self._target_size,
-            )
-            images = traverser.traverse(render_nodes, effective_region)
-
-            composition = Image.new(
-                effective_region.size,
-                format,
-                color=surface.bg_color,
-                dtype=surface.dtype,
-            )
-            return blend_rendered_images(reversed(images), composition)
+        target_dst = (
+            self._resolve_patch_target(dst, surf_region, effective_region)
+            if dst is not None
+            else None
+        )
+        return self._compose(
+            container,
+            surface,
+            effective_region.size,
+            format,
+            interp,
+            cache,
+            effective_region=effective_region,
+            dst=target_dst,
+            clear=clear,
+        )
 
 
 class CanvasRender(BaseRenderer[CanvasFrame]):

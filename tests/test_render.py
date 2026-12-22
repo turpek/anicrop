@@ -1563,3 +1563,124 @@ def test_fit_group_with_expansive_effect_clips_children_to_frame_without_leaking
     # Margem inferior-direita fora da moldura tem sombra azul, sem vazamento vermelho do filho
     assert int(out[146, 146, 0]) == 0
     assert int(out[146, 146, 2]) > 150
+
+
+@pytest.mark.parametrize(
+    ("dtype", "color", "expected"),
+    [
+        pytest.param(np.uint8, (10, 20, 30), [10, 20, 30, 255], id="u8_rgb_to_rgba"),
+        pytest.param(np.uint16, (100, 200, 300), [100, 200, 300, 65535], id="u16_rgb_to_rgba"),
+        pytest.param(np.float32, (0.2, 0.4, 0.6), [0.2, 0.4, 0.6, 1.0], id="f32_rgb_to_rgba"),
+        pytest.param(np.uint8, 0, [0, 0, 0, 0], id="u8_scalar_zero"),
+    ],
+)
+def test_image_fill_normalizes_channels_and_alpha_in_place(dtype, color, expected):
+    """Ensure Image.fill normalizes colors across dtypes and mutates in-place."""
+    img = Image.new((10, 8), ImageFormat.RGBA, color=(99, 99, 99, 99), dtype=dtype)
+
+    returned = img.fill(color)
+
+    assert returned is img
+    np.testing.assert_allclose(img[0, 0], expected)
+
+
+def test_render_scene_into_dst_with_clear_true_and_false():
+    """Ensure render_scene composes into dst in-place, respecting clear=True and clear=False."""
+    canvas = Canvas.from_size(80, 60, bg_color=(10, 20, 30, 255))
+    base_layer = make_layer(40, 40, color=(200, 0, 0, 255))
+    overlay = make_layer(20, 20, color=(0, 255, 0, 128))
+    overlay.x = 10.0
+    overlay.y = 10.0
+
+    renderer = CanvasRender()
+    dst = Image.new((80, 60), ImageFormat.RGBA, color=(255, 255, 255, 255))
+
+    # Stage 1+2 with clear=True overwrites old dst with bg_color before compositing base_layer
+    out1 = renderer.render_scene([base_layer], canvas, dst=dst, clear=True)
+    assert out1 is dst
+    np.testing.assert_array_equal(dst[55, 75], [10, 20, 30, 255])
+    np.testing.assert_array_equal(dst[5, 5], [200, 0, 0, 255])
+
+    # Stage 3 with clear=False composites overlay directly on top without clearing dst
+    out2 = renderer.render_scene([overlay], canvas, dst=dst, clear=False)
+    assert out2 is dst
+    np.testing.assert_array_equal(dst[55, 75], [10, 20, 30, 255])
+    np.testing.assert_array_equal(dst[5, 5], [200, 0, 0, 255])
+    assert int(dst[15, 15, 0]) > 80
+    assert int(dst[15, 15, 1]) > 100
+
+
+def test_viewport_render_patch_into_full_dst_updates_only_dirty_region():
+    """Ensure ViewportRender.render_patch with full-surface dst updates only the dirty region in-place."""
+    canvas = Canvas.from_size(100, 100, bg_color=(0, 0, 0, 255))
+    layer = make_layer(100, 100, color=(30, 60, 90, 255))
+    vp = Viewport((100, 100), canvas=canvas, bg_color=(204, 204, 204))
+    renderer = ViewportRender()
+
+    scene_buf = renderer.render_scene([layer], vp)
+    # Paint a green edit inside (20, 20, 30, 30)
+    green = Image.new((30, 30), ImageFormat.RGBA, color=(0, 255, 0, 255))
+    layer.add_edit(green, Region.from_rect(20, 20, 30, 30))
+
+    # Sentinel pixel outside dirty region must stay untouched
+    scene_buf[5, 5] = [1, 2, 3, 255]
+    dirty = Region.from_rect(20, 20, 30, 30)
+    patch_view = renderer.render_patch([layer], vp, dirty, dst=scene_buf)
+
+    assert patch_view is not None
+    assert patch_view.size == (30, 30)
+    np.testing.assert_array_equal(scene_buf[5, 5], [1, 2, 3, 255])
+    np.testing.assert_array_equal(scene_buf[30, 30], [0, 255, 0, 255])
+    np.testing.assert_array_equal(patch_view[10, 10], [0, 255, 0, 255])
+
+
+def test_render_patch_accepts_patch_sized_dst_and_clear_false():
+    """Ensure render_patch accepts a patch-sized dst and preserves pixels when clear=False."""
+    canvas = Canvas.from_size(100, 100, bg_color=(0, 0, 0, 255))
+    overlay = make_layer(20, 20, color=(0, 0, 255, 255))
+    overlay.x = 30.0
+    overlay.y = 30.0
+    renderer = CanvasRender()
+
+    dirty = Region.from_rect(20, 20, 40, 40)
+    patch_dst = Image.new((40, 40), ImageFormat.RGBA, color=(200, 100, 50, 255))
+    out = renderer.render_patch([overlay], canvas, dirty, dst=patch_dst, clear=False)
+
+    assert out is patch_dst
+    np.testing.assert_array_equal(patch_dst[0, 0], [200, 100, 50, 255])
+    np.testing.assert_array_equal(patch_dst[15, 15], [0, 0, 255, 255])
+
+
+def test_render_scene_and_patch_reject_mismatched_dst_size():
+    """Ensure render_scene and render_patch raise ValueError when dst dimensions do not match."""
+    canvas = Canvas.from_size(80, 60)
+    layer = make_layer(40, 40, color=(255, 0, 0, 255))
+    renderer = CanvasRender()
+    wrong_dst = Image.new((50, 50), ImageFormat.RGBA)
+
+    with pytest.raises(ValueError, match="Expected dst size"):
+        renderer.render_scene([layer], canvas, dst=wrong_dst)
+
+    with pytest.raises(ValueError, match="Expected dst size"):
+        renderer.render_patch([layer], canvas, Region.from_rect(0, 0, 30, 30), dst=wrong_dst)
+
+
+def test_document_render_and_preview_forward_dst_and_clear():
+    """Ensure Document.render and Document.preview forward dst and clear to renderers."""
+    doc = anicrop.Document("DstDoc", 60, 40, bg_color=(0, 0, 0, 0))
+    layer = make_layer(20, 20, color=(255, 0, 0, 255))
+    layer.name = "Red"
+    doc.add(layer)
+
+    canvas_dst = Image.new((60, 40), ImageFormat.RGBA, color=(10, 20, 30, 255))
+    out_canvas = doc.render(dst=canvas_dst, clear=False)
+    assert out_canvas is canvas_dst
+    np.testing.assert_array_equal(canvas_dst[5, 5], [255, 0, 0, 255])
+    np.testing.assert_array_equal(canvas_dst[35, 55], [10, 20, 30, 255])
+
+    vp = Viewport((60, 40), canvas=doc.canvas)
+    vp_dst = Image.new((60, 40), ImageFormat.RGBA, color=(40, 50, 60, 255))
+    out_vp = doc.preview(vp, dst=vp_dst, clear=False)
+    assert out_vp is vp_dst
+    np.testing.assert_array_equal(vp_dst[5, 5], [255, 0, 0, 255])
+    np.testing.assert_array_equal(vp_dst[35, 55], [40, 50, 60, 255])
