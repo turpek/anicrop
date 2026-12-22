@@ -765,3 +765,28 @@ def test_text_render_edit_initializes_base_edit_layer_and_readonly_identity():
     assert hasattr(edit, "_region")
     assert hasattr(edit, "_lod_cache")
     assert edit.local_matrix.flags.writeable is False
+
+
+@pytest.mark.parametrize("renderer_name", RENDERER_NAMES, ids=RENDERER_NAMES)
+@pytest.mark.parametrize(
+    "align",
+    [
+        pytest.param(TextAlign.LEFT, id="left"),
+        pytest.param(TextAlign.CENTER, id="center"),
+        pytest.param(TextAlign.RIGHT, id="right"),
+    ],
+)
+def test_renderer_fixed_box_max_width_parity_across_alignments(
+    renderer_name: str, align: TextAlign
+):
+    """Ensure Pyvips and OpenCV return identical fixed-box width for measure and render across alignments."""
+    renderer = get_text_renderer(renderer_name)
+    et = EditText("Hi", font_size=24, align=align)
+
+    measured_w, _ = renderer.measure(et, max_width=240.0)
+    rendered = renderer.render(et, max_width=240.0, scale=1.0)
+    rendered_2x = renderer.render(et, max_width=240.0, scale=2.0)
+
+    assert measured_w == pytest.approx(240.0)
+    assert rendered.width == 240
+    assert rendered_2x.width == 480

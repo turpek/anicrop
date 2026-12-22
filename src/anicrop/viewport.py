@@ -108,6 +108,10 @@ class Viewport:
         m = self.view_matrix
         x, y = float(point[0]), float(point[1])
         w = float(m[2, 0] * x + m[2, 1] * y + m[2, 2])
+        if abs(w) <= 1e-9:
+            raise ValueError(
+                "Degenerate viewport projection: homogeneous coordinate w is zero."
+            )
         sx = float(m[0, 0] * x + m[0, 1] * y + m[0, 2]) / w
         sy = float(m[1, 0] * x + m[1, 1] * y + m[1, 2]) / w
         return Point(sx, sy)
@@ -117,6 +121,10 @@ class Viewport:
         m = mat_inverse(self.view_matrix)
         x, y = float(point[0]), float(point[1])
         w = float(m[2, 0] * x + m[2, 1] * y + m[2, 2])
+        if abs(w) <= 1e-9:
+            raise ValueError(
+                "Degenerate viewport projection: homogeneous coordinate w is zero."
+            )
         cx = float(m[0, 0] * x + m[0, 1] * y + m[0, 2]) / w
         cy = float(m[1, 0] * x + m[1, 1] * y + m[1, 2]) / w
         return Point(cx, cy)

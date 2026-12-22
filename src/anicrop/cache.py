@@ -196,6 +196,7 @@ def wrap_background(
     status: LayerFrameState,
     original_func: Callable[..., Any],
     bg_calls: list[int] | None = None,
+    store_on_miss: bool = True,
 ) -> Callable[..., Any]:
     """Empacota background para retornar o buffer pré-assado quando compatível."""
 
@@ -209,12 +210,15 @@ def wrap_background(
                 or status.baked_warp.dtype != req_dtype
             ):
                 status.release_all()
-            if status.baked_warp is None:
-                status.baked_warp = original_func(size, format, dtype=dtype)
-                status.owns_baked_warp = True
             status.background_calls += 1
             if bg_calls is not None:
                 bg_calls[0] += 1
+            if status.baked_warp is None:
+                img = original_func(size, format, dtype=dtype)
+                if store_on_miss:
+                    status.baked_warp = img
+                    status.owns_baked_warp = True
+                return img
             return status.baked_warp
 
     return wrapper
@@ -396,16 +400,11 @@ class CaptureBakedEffectsEffect(Effect):
     def apply(self, image: Image, matrix: np.ndarray) -> Image:
         with self.status._lock:
             has_mask = self.layer.mask is not None and self.layer.mask.visible
-            if (
-                self.status.baked_effects is not None
-                and self.status.baked_effects is not image
-                and self.status.baked_effects is not self.status.baked_warp
-            ):
-                self.status.baked_effects.close()
-            self.status.baked_effects = image
-            self.status.baked_effects_snapshot = tuple(
-                snapshot_effect(e) for e in self.static_effects
-            )
+            if self.status.baked_effects is None:
+                self.status.baked_effects = image
+                self.status.baked_effects_snapshot = tuple(
+                    snapshot_effect(e) for e in self.static_effects
+                )
             return (
                 image.crop()
                 if (has_mask or self.has_dynamic_following)
@@ -419,158 +418,166 @@ def _build_cached_view(
     surface: SurfaceProtocol | None = None,
 ) -> CachedLayerView:
     """Constrói uma CachedLayerView isolada para a camada sem mutar a Layer real."""
-    status.background_calls = 0
     view_bg_calls = [0]
-    bg_fn = wrap_background(status, layer.background, bg_calls=view_bg_calls)
     render_key = _compute_render_key(layer, surface)
-
-    # 1. Distorção 2x2 e assinatura de saída (size, offset, format, dtype, viewport zoom, clip)
     curr_2x2_bytes = _matrix_distortion_bytes(layer.matrix)
-    matrix_changed = (
-        status.matrix_2x2_bytes is None
-        or curr_2x2_bytes != status.matrix_2x2_bytes
-    )
-    render_key_changed = (
-        status.baked_render_key is not None
-        and render_key != status.baked_render_key
-    )
 
-    # 2. Verificar integridade dos edits que compõem o baked_warp
-    edits_changed = False
-    if status.baked_warp is not None:
-        if len(layer.edits) < len(status.baked_edits_snapshot):
-            edits_changed = True
+    with status._lock:
+        status.background_calls = 0
+
+        # 1. Distorção 2x2 e assinatura de saída (size, offset, format, dtype, viewport zoom, clip)
+        matrix_changed = (
+            status.matrix_2x2_bytes is None
+            or curr_2x2_bytes != status.matrix_2x2_bytes
+        )
+        render_key_changed = (
+            status.baked_render_key is not None
+            and render_key != status.baked_render_key
+        )
+
+        # 2. Verificar integridade dos edits que compõem o baked_warp
+        edits_changed = False
+        if status.baked_warp is not None:
+            if len(layer.edits) < len(status.baked_edits_snapshot):
+                edits_changed = True
+            else:
+                for (saved_ref, saved_state), current in zip(
+                    status.baked_edits_snapshot, layer.edits
+                ):
+                    curr_state = (
+                        current.cache_state()
+                        if isinstance(current, Cacheable)
+                        else {"visible": current.visible, "blend_mode": current.blend_mode}
+                    )
+                    if saved_ref() is not current or saved_state != curr_state:
+                        edits_changed = True
+                        break
+
+        # 3. Particionar efeitos entre estáticos e dinâmicos e verificar snapshot
+        visible_user_effects = [e for e in layer.effects if e.visible]
+
+        first_dynamic_idx = -1
+        for i, eff in enumerate(visible_user_effects):
+            if not is_cacheable_effect(eff):
+                first_dynamic_idx = i
+                break
+
+        if first_dynamic_idx == -1:
+            static_effects = visible_user_effects
+            dynamic_effects: list[Effect] = []
+        elif first_dynamic_idx == 0:
+            static_effects = []
+            dynamic_effects = visible_user_effects
         else:
-            for (saved_ref, saved_state), current in zip(
-                status.baked_edits_snapshot, layer.edits
-            ):
-                curr_state = (
-                    current.cache_state()
-                    if isinstance(current, Cacheable)
-                    else {"visible": current.visible, "blend_mode": current.blend_mode}
+            static_effects = visible_user_effects[:first_dynamic_idx]
+            dynamic_effects = visible_user_effects[first_dynamic_idx:]
+
+        has_dynamic = bool(dynamic_effects)
+        has_user_effects = bool(visible_user_effects)
+
+        current_static_snapshot = tuple(snapshot_effect(e) for e in static_effects)
+        effects_changed = (
+            status.baked_effects is not None
+            and current_static_snapshot != status.baked_effects_snapshot
+        )
+
+        # 4. Invalidação de bakes (liberando buffers substituídos deterministicamente)
+        has_new_edits = (
+            status.baked_warp is not None
+            and len(layer.edits) > len(status.baked_edits_snapshot)
+        )
+
+        if matrix_changed or render_key_changed or edits_changed:
+            status.release_all()
+        elif effects_changed or has_new_edits:
+            status.release_effects()
+
+        # 5. Preparar os edits na view (sem mutar layer.edits)
+        is_delta_mode = status.baked_warp is not None
+        if not is_delta_mode:
+            view_edits = EditStack(layer.edits)
+        else:
+            view_edits = EditStack(layer.edits[len(status.baked_edits_snapshot):])
+
+        bg_fn = wrap_background(
+            status,
+            layer.background,
+            bg_calls=view_bg_calls,
+            store_on_miss=is_delta_mode,
+        )
+
+        # 6. Preparar os efeitos na view (sem mutar layer._effects)
+        if status.baked_effects is not None:
+            view_effects = EffectStack([
+                CacheEffect(
+                    status,
+                    layer,
+                    view_edits,
+                    bg_fn,
+                    render_key,
+                    has_user_effects=has_user_effects,
+                    has_dynamic_following=has_dynamic,
+                    padding_effects=tuple(static_effects),
+                    use_baked_effects=True,
+                    is_delta_mode=is_delta_mode,
+                    bg_calls=view_bg_calls,
+                ),
+                *dynamic_effects,
+            ])
+        elif static_effects:
+            view_effects = EffectStack([
+                CacheEffect(
+                    status,
+                    layer,
+                    view_edits,
+                    bg_fn,
+                    render_key,
+                    has_user_effects=has_user_effects,
+                    has_dynamic_following=True,
+                    use_baked_effects=False,
+                    is_delta_mode=is_delta_mode,
+                    bg_calls=view_bg_calls,
+                ),
+                *static_effects,
+                CaptureBakedEffectsEffect(
+                    status,
+                    layer,
+                    static_effects=static_effects,
+                    has_dynamic_following=has_dynamic,
+                ),
+                *dynamic_effects,
+            ])
+        elif dynamic_effects:
+            view_effects = EffectStack([
+                CacheEffect(
+                    status,
+                    layer,
+                    view_edits,
+                    bg_fn,
+                    render_key,
+                    has_user_effects=has_user_effects,
+                    has_dynamic_following=True,
+                    use_baked_effects=False,
+                    is_delta_mode=is_delta_mode,
+                    bg_calls=view_bg_calls,
+                ),
+                *dynamic_effects,
+            ])
+        else:
+            view_effects = EffectStack([
+                CacheEffect(
+                    status,
+                    layer,
+                    view_edits,
+                    bg_fn,
+                    render_key,
+                    has_user_effects=has_user_effects,
+                    has_dynamic_following=False,
+                    use_baked_effects=False,
+                    is_delta_mode=is_delta_mode,
+                    bg_calls=view_bg_calls,
                 )
-                if saved_ref() is not current or saved_state != curr_state:
-                    edits_changed = True
-                    break
-
-    # 3. Particionar efeitos entre estáticos e dinâmicos e verificar snapshot
-    visible_user_effects = [e for e in layer.effects if e.visible]
-
-    first_dynamic_idx = -1
-    for i, eff in enumerate(visible_user_effects):
-        if not is_cacheable_effect(eff):
-            first_dynamic_idx = i
-            break
-
-    if first_dynamic_idx == -1:
-        static_effects = visible_user_effects
-        dynamic_effects: list[Effect] = []
-    elif first_dynamic_idx == 0:
-        static_effects = []
-        dynamic_effects = visible_user_effects
-    else:
-        static_effects = visible_user_effects[:first_dynamic_idx]
-        dynamic_effects = visible_user_effects[first_dynamic_idx:]
-
-    has_dynamic = bool(dynamic_effects)
-    has_user_effects = bool(visible_user_effects)
-
-    current_static_snapshot = tuple(snapshot_effect(e) for e in static_effects)
-    effects_changed = (
-        status.baked_effects is not None
-        and current_static_snapshot != status.baked_effects_snapshot
-    )
-
-    # 4. Invalidação de bakes (liberando buffers substituídos deterministicamente)
-    has_new_edits = (
-        status.baked_warp is not None
-        and len(layer.edits) > len(status.baked_edits_snapshot)
-    )
-
-    if matrix_changed or render_key_changed or edits_changed:
-        status.release_all()
-    elif effects_changed or has_new_edits:
-        status.release_effects()
-
-    # 5. Preparar os edits na view (sem mutar layer.edits)
-    is_delta_mode = status.baked_warp is not None
-    if not is_delta_mode:
-        status.baked_edits_snapshot = tuple(snapshot_edit(e) for e in layer.edits)
-        view_edits = EditStack(layer.edits)
-    else:
-        view_edits = EditStack(layer.edits[len(status.baked_edits_snapshot):])
-
-    # 6. Preparar os efeitos na view (sem mutar layer._effects)
-    if status.baked_effects is not None:
-        view_effects = EffectStack([
-            CacheEffect(
-                status,
-                layer,
-                view_edits,
-                bg_fn,
-                render_key,
-                has_user_effects=has_user_effects,
-                has_dynamic_following=has_dynamic,
-                padding_effects=tuple(static_effects),
-                use_baked_effects=True,
-                is_delta_mode=is_delta_mode,
-                bg_calls=view_bg_calls,
-            ),
-            *dynamic_effects,
-        ])
-    elif static_effects:
-        view_effects = EffectStack([
-            CacheEffect(
-                status,
-                layer,
-                view_edits,
-                bg_fn,
-                render_key,
-                has_user_effects=has_user_effects,
-                has_dynamic_following=True,
-                use_baked_effects=False,
-                is_delta_mode=is_delta_mode,
-                bg_calls=view_bg_calls,
-            ),
-            *static_effects,
-            CaptureBakedEffectsEffect(
-                status,
-                layer,
-                static_effects=static_effects,
-                has_dynamic_following=has_dynamic,
-            ),
-            *dynamic_effects,
-        ])
-    elif dynamic_effects:
-        view_effects = EffectStack([
-            CacheEffect(
-                status,
-                layer,
-                view_edits,
-                bg_fn,
-                render_key,
-                has_user_effects=has_user_effects,
-                has_dynamic_following=True,
-                use_baked_effects=False,
-                is_delta_mode=is_delta_mode,
-                bg_calls=view_bg_calls,
-            ),
-            *dynamic_effects,
-        ])
-    else:
-        view_effects = EffectStack([
-            CacheEffect(
-                status,
-                layer,
-                view_edits,
-                bg_fn,
-                render_key,
-                has_user_effects=has_user_effects,
-                use_baked_effects=False,
-                is_delta_mode=is_delta_mode,
-                bg_calls=view_bg_calls,
-            )
-        ])
+            ])
 
     return CachedLayerView(layer, view_edits, view_effects, bg_fn)
 

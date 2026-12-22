@@ -22,6 +22,7 @@ from anicrop import (
     ViewportRender,
 )
 from anicrop.enums import InterpMode
+from anicrop.paint import _transform_point
 
 
 def make_solid(
@@ -434,3 +435,71 @@ def test_render_patch_handles_fractional_view_region_at_half_zoom():
 
     assert patch is not None
     assert patch.size == (19, 16)
+
+
+def test_transform_point_rejects_zero_homogeneous_w():
+    """Ensure _transform_point raises ValueError when homogeneous coordinate w is zero."""
+    degenerate = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+        dtype=np.float64,
+    )
+    with pytest.raises(ValueError, match="homogeneous coordinate w"):
+        _transform_point(degenerate, 10.0, 20.0)
+
+
+def test_paint_session_rejects_viewport_without_canvas():
+    """Ensure PaintSession validates that an attached Viewport has a canvas."""
+    doc, layer = make_doc_with_layer()
+    vp = Viewport((100, 100), canvas=doc.canvas)
+    vp._canvas = None  # type: ignore[assignment]
+    brush = Brush(radius=5.0)
+
+    with pytest.raises(ValueError, match="no canvas"):
+        PaintSession(layer, brush, canvas=doc.canvas, viewport=vp)
+
+
+def test_paint_session_mask_commit_returns_canvas_output_dirty_rect():
+    """Ensure PaintSession.commit on PaintTarget.MASK returns output-space dirty_rect."""
+    doc, layer = make_doc_with_layer(
+        canvas_size=(200, 200),
+        layer_size=(60, 60),
+        layer_pos=(100.0, 80.0),
+    )
+    mask_img = Image.new((60, 60), ImageFormat.GRAY, color=255)
+    layer.set_mask(mask_img, Region.from_rect(100, 80, 60, 60))
+    brush = Brush(radius=5.0, color=(0, 0, 0), hardness=1.0)
+
+    dirty = doc.paint(layer, brush, target=PaintTarget.MASK).stroke([(130.0, 110.0)])
+
+    assert dirty is not None
+    assert dirty.x.start >= 120.0
+    assert dirty.x.end <= 140.0
+    assert dirty.y.start >= 100.0
+    assert dirty.y.end <= 120.0
+
+
+def test_paint_session_clips_by_rotated_parent_group_quad():
+    """Ensure rotated clipping GroupLayer clips child strokes to its rotated polygon."""
+    doc = Document("RotatedGroupClip", 240, 240)
+    group = GroupLayer(name="ClipGroup")
+    layer = Layer(make_solid((160, 160), (40, 40, 40, 255)), name="Child")
+    layer.x = 40.0
+    layer.y = 40.0
+    group.append(layer)
+    doc.add(group)
+    doc.layout.fit(group, Region.from_rect(70.0, 70.0, 100.0, 100.0))
+    group.transform.rotate(45.0)
+
+    aabb = group.global_region
+    corner_x = aabb.x.start + 5.0
+    corner_y = aabb.y.start + 5.0
+    center_x = (aabb.x.start + aabb.x.end) * 0.5
+    center_y = (aabb.y.start + aabb.y.end) * 0.5
+
+    brush = Brush(radius=6.0, color=(0, 255, 0, 255), hardness=1.0, spacing=0.2)
+    edit = doc.paint(layer, brush).stroke([(corner_x, corner_y), (center_x, center_y)])
+    rendered = doc.render()
+
+    assert edit is not None
+    assert int(rendered[int(center_y), int(center_x), 1]) == 255
+    assert int(rendered[int(corner_y), int(corner_x), 1]) == 0

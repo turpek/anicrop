@@ -337,6 +337,7 @@ class Brush:
             "pressure_size": self._pressure_size,
             "pressure_opacity": self._pressure_opacity,
             "seed": self._seed,
+            "has_tip": self._tip_alpha is not None,
         }
 
     @classmethod
@@ -347,6 +348,10 @@ class Brush:
         tip: Image | None = None,
     ) -> Brush:
         """Reconstrói um Brush a partir de um dicionário/JSON de preset."""
+        if bool(data.get("has_tip", False)) and tip is None:
+            raise ValueError(
+                "Brush preset requires a custom 'tip' image (has_tip=True)."
+            )
         color_raw = data.get("color", (255, 255, 255, 255))
         color_tuple = tuple(int(c) for c in color_raw)
         return cls(
@@ -435,6 +440,7 @@ class Brush:
                 stamp = 1.0 - (3.0 * t * t - 2.0 * t * t * t)
                 stamp = np.where(dist <= h, 1.0, stamp).astype(np.float32)
 
+        stamp.setflags(write=False)
         self._stamp_cache[key] = stamp
         if len(self._stamp_cache) > self._MAX_STAMP_CACHE:
             self._stamp_cache.popitem(last=False)
@@ -514,7 +520,7 @@ class Brush:
             )
         )
 
-        if target.format == ImageFormat.GRAY:
+        if target.format == ImageFormat.GRAY and blend_mode == BlendMode.NORMAL:
             stroke = BrushStroke(self, clip_region=img_reg, selection=selection)
             stroke.begin(points[0])
             for pt in points[1:]:
@@ -534,11 +540,16 @@ class Brush:
             dst_view[...] = cast_to_dtype(blended, dst_view.dtype)
             return target
 
+        stroke_fmt = (
+            ImageFormat.GRAY_ALPHA
+            if target.format == ImageFormat.GRAY
+            else ImageFormat.RGBA
+        )
         rendered = self.render_stroke(
             points,
             clip_region=img_reg,
             selection=selection,
-            format=ImageFormat.RGBA,
+            format=stroke_fmt,
             dtype=target.dtype,
         )
         if rendered is None:
@@ -625,12 +636,10 @@ class BrushStroke:
                 )
             if selection is not None:
                 sel_reg = selection.region
-                sel_rect = (
-                    math.floor(sel_reg.x.start),
-                    math.floor(sel_reg.y.start),
-                    math.ceil(sel_reg.x.end),
-                    math.ceil(sel_reg.y.end),
-                )
+                sel_ox = math.floor(sel_reg.x.start)
+                sel_oy = math.floor(sel_reg.y.start)
+                sel_w, sel_h = selection.mask.size
+                sel_rect = (sel_ox, sel_oy, sel_ox + sel_w, sel_oy + sel_h)
                 rect = (
                     sel_rect
                     if rect is None
@@ -767,8 +776,8 @@ class BrushStroke:
 
         if self._selection is not None:
             sel_reg = self._selection.region
-            sel_ox = int(round(sel_reg.x.start))
-            sel_oy = int(round(sel_reg.y.start))
+            sel_ox = math.floor(sel_reg.x.start)
+            sel_oy = math.floor(sel_reg.y.start)
             sel_mask = self._selection.mask[...]
             if sel_mask.ndim == 3:
                 sel_mask = sel_mask[..., 0]
