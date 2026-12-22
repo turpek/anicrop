@@ -1307,3 +1307,49 @@ def test_layer_cache_invalidates_when_interp_mode_changes():
     np.testing.assert_array_equal(out_lanczos[...], ref_lanczos[...])
     assert not np.array_equal(out_nearest[...], out_lanczos[...])
     cache.close()
+
+
+def test_layer_cache_wrap_uses_screen_space_bounds_for_viewport_patch():
+    """Ensure ViewportRender.render_patch compares effective_region in screen space, caching enclosed layers and bypassing clipped ones."""
+    canvas = Canvas.from_size(1000, 800)
+    vp = Viewport((400, 300), canvas=canvas)
+    vp.layout.fit(canvas)
+
+    # Layer inside canvas: in screen space it sits fully inside canvas_screen_rect,
+    # even though its canvas-space coordinates (200..400, 200..400) lie outside the small screen rect.
+    inside = Layer(make_img(200, 200, (255, 0, 0, 255)))
+    inside.region = Region.from_rect(200, 200, 200, 200)
+
+    # Layer sticking out past the right edge of canvas: its screen bounds are clipped by canvas_screen_rect,
+    # even if canvas-space coords partially overlapped numerically.
+    clipped = Layer(make_img(200, 200, (0, 255, 0, 255)))
+    clipped.region = Region.from_rect(900, 200, 200, 200)
+
+    tl = vp.canvas_to_screen(canvas.region.top_left)
+    br = vp.canvas_to_screen(canvas.region.bottom_right)
+    canvas_screen_rect = Region.from_rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
+
+    cache = LayerCache()
+    cache.register(inside)
+    cache.register(clipped)
+
+    wrapped_inside = cache.wrap(inside, canvas_screen_rect, surface=vp)
+    wrapped_clipped = cache.wrap(clipped, canvas_screen_rect, surface=vp)
+
+    assert isinstance(wrapped_inside, CachedLayerView)
+    assert wrapped_clipped is clipped
+
+    renderer = ViewportRender()
+    patch_cached = renderer.render_patch(
+        [inside, clipped], vp, canvas_screen_rect, interp=InterpMode.LINEAR, cache=cache
+    )
+    patch_clean = renderer.render_patch(
+        [inside, clipped], vp, canvas_screen_rect, interp=InterpMode.LINEAR
+    )
+
+    assert patch_cached is not None
+    assert patch_clean is not None
+    np.testing.assert_array_equal(patch_cached[...], patch_clean[...])
+    assert cache.get_state(inside).baked_warp is not None  # type: ignore[union-attr]
+    assert cache.get_state(clipped).baked_warp is None  # type: ignore[union-attr]
+    cache.close()
