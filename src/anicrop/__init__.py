@@ -30,7 +30,7 @@ from .enums import (
     StrokePosition,
     TextAlign,
 )
-from .frame import BaseFrame, CanvasFrame, ViewportFrame
+from .frame import BaseFrame, CanvasFrame, ViewportCanvasFrame, ViewportFrame
 from .gradient import Gradient
 from .image import Image, get_memory_threshold, set_memory_threshold
 from .interfaces.cache import Cacheable
@@ -52,6 +52,7 @@ from .style import (
 from .text import EditText
 from .text_layer import TextLayer
 from .text_path import ArcPath, BezierPath, TextPath, WavePath
+from .tile import TiledViewportRender
 from .viewer import Viewer
 from .viewport import Viewport
 
@@ -70,6 +71,7 @@ __all__ = [
     "Document",
     "Viewport",
     "ViewportRender",
+    "TiledViewportRender",
     "Canvas",
     "CanvasRender",
     "BlendMode",
@@ -127,6 +129,7 @@ __all__ = [
     "BaseFrame",
     "CanvasFrame",
     "ViewportFrame",
+    "ViewportCanvasFrame",
     "set_memory_threshold",
     "get_memory_threshold",
 ]
