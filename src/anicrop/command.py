@@ -13,8 +13,10 @@ _UNSET: Any = object()
 
 
 def unwrap(obj: Any) -> Any:
-    """Extrai o objeto de domínio real caso obj seja um Proxy."""
-    return getattr(obj, "_target", obj)
+    """Extrai o objeto de domínio real caso obj seja um HistoryProxy."""
+    if getattr(type(obj), "_IS_HISTORY_PROXY", False):
+        return object.__getattribute__(obj, "_target")
+    return obj
 
 
 def _clone_value(val: Any) -> Any:
@@ -36,7 +38,7 @@ def _values_equal(a: Any, b: Any) -> bool:
     if a is b:
         return True
     if isinstance(a, np.ndarray) and isinstance(b, np.ndarray):
-        return bool(np.array_equal(a, b))
+        return bool(np.array_equal(a, b, equal_nan=True))
     if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
         return False
     return bool(a == b)
@@ -421,10 +423,15 @@ class ContainerSnapshot:
         _restore_transform(self._item, self._transform)
 
     def has_change(self, other: ContainerSnapshot) -> bool:
-        return self._children != other._children or (
-            self._transform is not None
-            and other._transform is not None
-            and self._transform != other._transform
+        return (
+            self._children != other._children
+            or self._parent_children != other._parent_children
+            or not _values_equal(self._parent_inverse, other._parent_inverse)
+            or (
+                self._transform is not None
+                and other._transform is not None
+                and self._transform != other._transform
+            )
         )
 
 
@@ -445,10 +452,14 @@ class NodeContainerSnapshot:
         _restore_transform(self._item, self._transform)
 
     def has_change(self, other: NodeContainerSnapshot) -> bool:
-        return self._parent is not other._parent or (
-            self._transform is not None
-            and other._transform is not None
-            and self._transform != other._transform
+        return (
+            self._parent is not other._parent
+            or not _values_equal(self._parent_inverse, other._parent_inverse)
+            or (
+                self._transform is not None
+                and other._transform is not None
+                and self._transform != other._transform
+            )
         )
 
 
@@ -478,7 +489,7 @@ def _reparent_snapshot(obj: Any) -> Any:
         return ContainerSnapshot(raw)
     if hasattr(raw, "parent") and hasattr(raw, "_parent_inverse"):
         return NodeContainerSnapshot(raw)
-    raise TypeError(f"No reparent snapshot supported for type {type(raw).__name__}")
+    return NullContainerSnapshot(raw)
 
 
 def _extract_reparent_node(
@@ -502,6 +513,8 @@ def _extract_reparent_node(
         return target[idx]
     if name == "__delitem__":
         idx = args[0] if args else kwargs["index"]
+        if isinstance(idx, slice):
+            return None
         return target[idx]
     raise ValueError(f"Unsupported ReparentCommand method: {name}")
 
@@ -518,8 +531,12 @@ class ReparentCommand(Command):
         super().__init__(name, target, raw_value)
         self._old_item = _reparent_snapshot(self._target)
         self._old_value = _reparent_snapshot(raw_value)
-        self._old_pvalue = _reparent_snapshot(raw_value.parent)
-        self._pvalue = raw_value.parent
+        self._pvalue = getattr(raw_value, "parent", None)
+        self._old_pvalue = (
+            _reparent_snapshot(self._pvalue)
+            if self._pvalue is not None
+            else NullContainerSnapshot(None)
+        )
 
     @classmethod
     def from_call(
@@ -537,13 +554,21 @@ class ReparentCommand(Command):
         if not self._sealed:
             self._new_item = _reparent_snapshot(self._target)
             self._new_value = _reparent_snapshot(self._value)
-            self._new_pvalue = _reparent_snapshot(self._pvalue)
+            self._new_pvalue = (
+                _reparent_snapshot(self._pvalue)
+                if self._pvalue is not None
+                else NullContainerSnapshot(None)
+            )
             self._sealed = True
 
     def capture_after(self) -> None:
         self._new_item = _reparent_snapshot(self._target)
         self._new_value = _reparent_snapshot(self._value)
-        self._new_pvalue = _reparent_snapshot(self._pvalue)
+        self._new_pvalue = (
+            _reparent_snapshot(self._pvalue)
+            if self._pvalue is not None
+            else NullContainerSnapshot(None)
+        )
         self._sealed = True
 
     def execute(self) -> None:

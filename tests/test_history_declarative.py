@@ -3,19 +3,22 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from anicrop.command import FieldSnapshotCommand
 from anicrop.composition import Combine
 from anicrop.container import BaseLayer, Container, GroupLayer, LayerStack
 from anicrop.content import LayerContentStrategy
 from anicrop.document import Document
 from anicrop.effect import Effect
 from anicrop.enums import ImageFormat
-from anicrop.history import HistoryPolicy, NormalPolicy
+from anicrop.filter import BlurFilter
+from anicrop.history import GlobalHistory, HistoryPolicy, NormalPolicy, Track
 from anicrop.image import Image
 from anicrop.interfaces.content import ContentStrategy
 from anicrop.interfaces.layout import LayoutStrategy
 from anicrop.layer import Layer
 from anicrop.mask import Mask
 from anicrop.reactive import (
+    HistoryProxy,
     ProxyRegistry,
     get_registry_for_history,
     resolve_history_spec,
@@ -599,3 +602,116 @@ def test_dynamic_proxy_for_new_effect_subclass_zero_boilerplate():
 
     doc.history.redo()
     assert effect.width == 12
+
+
+def test_atomic_inside_disabled_stays_disabled():
+    """Valida que history.atomic() dentro de history.disabled() nao reativa gravacao."""
+    doc, [layer] = make_doc_with_layers("L1")
+    assert doc.history is not None
+
+    with doc.history.disabled():
+        with doc.history.atomic("inner"):
+            assert doc.history.is_active is False
+            layer.opacity = 0.25
+
+    assert layer.opacity == 0.25
+    assert doc.history.undo_empty() is True
+
+
+def test_atomic_rolls_back_on_base_exception():
+    """Valida que history.atomic() faz rollback mesmo em BaseException (KeyboardInterrupt)."""
+    doc, [layer] = make_doc_with_layers("L1")
+    assert doc.history is not None
+
+    with pytest.raises(KeyboardInterrupt):
+        with doc.history.atomic("interrupted"):
+            layer.opacity = 0.4
+            raise KeyboardInterrupt()
+
+    assert layer.opacity == 1.0
+    assert doc.history.undo_empty() is True
+
+
+def test_normal_policy_rolls_back_partial_mutation_on_failure():
+    """Valida que NormalPolicy desfaz mutacao parcial quando o metodo rastreado lanca excecao."""
+
+    class FailingDomain:
+        @classmethod
+        def history_spec(cls) -> dict[str, Track]:
+            return {"mutate_and_fail": Track(FieldSnapshotCommand.for_fields("val"))}
+
+        def __init__(self) -> None:
+            self.val = 10
+
+        def mutate_and_fail(self) -> None:
+            self.val = 999
+            raise RuntimeError("boom")
+
+    history = GlobalHistory()
+    reg = get_registry_for_history(history)
+    obj = FailingDomain()
+    proxy = reg.get_or_create(obj)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        proxy.mutate_and_fail()
+
+    assert obj.val == 10
+    assert history.undo_empty() is True
+
+
+def test_extend_unwraps_proxied_elements_before_storing_in_domain_stack():
+    """Valida que extend([proxied_effect]) desempacota proxies antes de inserir na pilha real."""
+    doc, [l1, l2] = make_doc_with_layers("L1", "L2")
+    l1.effects.add(BlurFilter(2.0))
+    proxied_blur = l1.effects[0]
+    assert isinstance(proxied_blur, HistoryProxy)
+
+    l2.effects.extend([proxied_blur])
+
+    raw_l2 = l2._target
+    assert not isinstance(raw_l2.effects._items[0], HistoryProxy)
+    assert isinstance(raw_l2.effects._items[0], BlurFilter)
+
+
+def test_domain_object_with_target_attr_is_not_misidentified_as_proxy():
+    """Valida que objeto comum com atributo _target nao e confundido com HistoryProxy."""
+
+    class FakeWithTarget:
+        def __init__(self, inner: object) -> None:
+            self._target = inner
+
+    doc, [layer] = make_doc_with_layers("L1")
+    fake = FakeWithTarget(layer._target)
+
+    assert (layer == fake) is False
+    assert isinstance(fake, HistoryProxy) is False
+
+
+def test_proxied_group_reparent_invalid_args_raise_container_value_error():
+    """Valida que remove(str) e swap(int, int) em GroupLayer proxied propagam ValueError do Container."""
+    doc = Document("ReparentInvalid", 100, 100, history=True)
+    group = doc.add_group("G")
+
+    with pytest.raises(ValueError, match="not in this GroupLayer"):
+        group.remove("inexistente")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="not in this GroupLayer"):
+        group.swap(0, 1)  # type: ignore[arg-type]
+
+
+def test_global_history_max_history_caps_undo_stack():
+    """Valida que GlobalHistory(max_history=2) limita o tamanho da pilha de Undo."""
+    history = GlobalHistory(max_history=2)
+    reg = get_registry_for_history(history)
+    layer = reg.get_or_create(make_layer("L1"))
+
+    layer.opacity = 0.8
+    layer.opacity = 0.6
+    layer.opacity = 0.4
+
+    assert len(history._undo_stack) == 2
+    history.undo()
+    assert layer.opacity == 0.6
+    history.undo()
+    assert layer.opacity == 0.8
+    assert history.undo_empty() is True
