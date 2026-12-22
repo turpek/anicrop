@@ -252,3 +252,41 @@ def test_tiled_render_separates_interp_modes_and_supports_dirty_rect_patch():
     assert patch_lan.size == (50, 40)
     assert tiled.misses > misses_after_lin
     assert offscreen is None
+
+
+def test_tiled_render_lazy_invalidation_defers_eviction_and_noop_when_empty():
+    """Ensure invalidate is a no-op when no tiles exist and defers eviction until tiles are actually used."""
+    canvas = Canvas.from_size(256, 256)
+    vp = Viewport((256, 256), canvas=canvas, bg_color=(0, 0, 0, 255))
+    vp.layout.pin((128, 128))
+    layer = make_solid_layer(256, 256, (100, 100, 100, 255))
+
+    with TiledViewportRender(tile_size=128) as tiled:
+        # No-op when empty (no dirty state accumulated)
+        tiled.invalidate(Region.from_rect(10, 10, 20, 20))
+        tiled.invalidate_screen(Region.from_rect(10, 10, 20, 20), vp)
+        assert tiled._dirty_all is False
+        assert tiled._dirty_regions == []
+
+        # Populate 4 tiles, then mark 1 region dirty without evicting eagerly
+        _ = tiled.render_canvas([layer], vp, interp=InterpMode.NEAREST)
+        assert len(tiled._tiles) == 4
+        tiled.invalidate(Region.from_rect(10, 10, 20, 20))
+        assert len(tiled._tiles) == 4
+        assert len(tiled._dirty_regions) == 1
+
+        # Next render_canvas flushes once: 3 hits + 1 miss
+        hits_before = tiled.hits
+        misses_before = tiled.misses
+        _ = tiled.render_canvas([layer], vp, interp=InterpMode.NEAREST)
+        assert tiled.hits - hits_before == 3
+        assert tiled.misses - misses_before == 1
+        assert tiled._dirty_regions == []
+
+        # Full invalidate sets _dirty_all lazily without iterating tiles until render
+        tiled.invalidate()
+        assert tiled._dirty_all is True
+        assert len(tiled._tiles) == 4
+        _ = tiled.render_canvas([layer], vp, interp=InterpMode.NEAREST)
+        assert tiled._dirty_all is False
+        assert tiled.tile_count == 4

@@ -114,6 +114,8 @@ class TiledViewportRender:
         self._lock = threading.RLock()
         self._tiles: OrderedDict[_TileKey, _TileEntry] = OrderedDict()
         self._current_bytes: int = 0
+        self._dirty_all: bool = False
+        self._dirty_regions: list[Region] = []
         self._hits: int = 0
         self._misses: int = 0
 
@@ -131,12 +133,14 @@ class TiledViewportRender:
     def tile_count(self) -> int:
         """Current number of cached tiles."""
         with self._lock:
+            self._flush_invalidations()
             return len(self._tiles)
 
     @property
     def bytes_used(self) -> int:
         """Total pixel bytes currently held by cached tiles."""
         with self._lock:
+            self._flush_invalidations()
             return self._current_bytes
 
     @property
@@ -150,6 +154,51 @@ class TiledViewportRender:
         """Cumulative count of tile cache misses."""
         with self._lock:
             return self._misses
+
+    def _flush_invalidations(self) -> None:
+        """Apply deferred invalidations before reading tiles (caller must hold _lock)."""
+        if self._dirty_all:
+            for entry in self._tiles.values():
+                entry.image.close()
+            self._tiles.clear()
+            self._current_bytes = 0
+            self._dirty_all = False
+            self._dirty_regions.clear()
+            return
+
+        if not self._dirty_regions:
+            return
+
+        t = self._tile_size
+        bounds = [
+            (
+                float(r.x.start),
+                float(r.x.end),
+                float(r.y.start),
+                float(r.y.end),
+            )
+            for r in self._dirty_regions
+        ]
+        to_evict: list[_TileKey] = []
+        for key in self._tiles:
+            tx, ty, s_x, s_y, _, _, _ = key
+            tile_x0 = tx * t
+            tile_x1 = tile_x0 + t
+            tile_y0 = ty * t
+            tile_y1 = tile_y0 + t
+            for cx0, cx1, cy0, cy1 in bounds:
+                if (
+                    tile_x1 > cx0 * s_x
+                    and tile_x0 < cx1 * s_x
+                    and tile_y1 > cy0 * s_y
+                    and tile_y0 < cy1 * s_y
+                ):
+                    to_evict.append(key)
+                    break
+
+        for key in to_evict:
+            self._evict_key(key)
+        self._dirty_regions.clear()
 
     def _evict_key(self, key: _TileKey) -> None:
         entry = self._tiles.pop(key, None)
@@ -165,6 +214,23 @@ class TiledViewportRender:
         while self._current_bytes > self._max_bytes and len(self._tiles) > 1:
             oldest_key = next(iter(self._tiles))
             self._evict_key(oldest_key)
+
+    @staticmethod
+    def _make_tile_entry(tile_img: Image) -> _TileEntry:
+        arr = tile_img[...]
+        alpha = arr[..., -1]
+        is_empty = not bool(np.any(alpha))
+        if is_empty:
+            is_opaque = False
+        else:
+            opaque_val = opaque_alpha_for_dtype(tile_img.dtype)
+            is_opaque = bool(np.all(alpha >= opaque_val))
+        return _TileEntry(
+            image=tile_img,
+            empty=is_empty,
+            opaque=is_opaque,
+            nbytes=int(arr.nbytes),
+        )
 
     def _render_tile(
         self,
@@ -201,21 +267,57 @@ class TiledViewportRender:
             assert rendered is not None
             tile_img = rendered
 
-        arr = tile_img[...]
-        alpha = arr[..., -1]
-        is_empty = not bool(np.any(alpha))
-        if is_empty:
-            is_opaque = False
-        else:
-            opaque_val = opaque_alpha_for_dtype(tile_img.dtype)
-            is_opaque = bool(np.all(alpha >= opaque_val))
+        return self._make_tile_entry(tile_img)
 
-        return _TileEntry(
-            image=tile_img,
-            empty=is_empty,
-            opaque=is_opaque,
-            nbytes=int(arr.nbytes),
+    def _render_tile_batch(
+        self,
+        nodes: Sequence[BaseLayer] | Container,
+        viewport: Viewport,
+        missing: list[tuple[int, int, _TileKey]],
+        s_x: float,
+        s_y: float,
+        tile_format: ImageFormat,
+        interp: InterpMode,
+        pad: int,
+    ) -> dict[_TileKey, _TileEntry]:
+        """Render contiguous missing tiles in a single pass and slice them into T×T tiles."""
+        t = self._tile_size
+        min_tx = min(tx for tx, _, _ in missing)
+        max_tx = max(tx for tx, _, _ in missing)
+        min_ty = min(ty for _, ty, _ in missing)
+        max_ty = max(ty for _, ty, _ in missing)
+        span_tiles = (max_tx - min_tx + 1) * (max_ty - min_ty + 1)
+
+        if len(missing) < 2 or span_tiles > len(missing) * 2:
+            return {
+                key: self._render_tile(
+                    nodes, viewport, tx, ty, s_x, s_y, tile_format, interp, pad
+                )
+                for tx, ty, key in missing
+            }
+
+        batch_w = (max_tx - min_tx + 1) * t + 2 * pad
+        batch_h = (max_ty - min_ty + 1) * t + 2 * pad
+        u0 = min_tx * t - pad
+        v0 = min_ty * t - pad
+        batch_vp = _make_tile_viewport(
+            viewport, u0, v0, batch_w, batch_h, s_x, s_y
         )
+        batch_img = self._renderer.render_canvas(
+            nodes, batch_vp, format=tile_format, interp=interp, clear=True
+        )
+        assert batch_img is not None
+
+        entries: dict[_TileKey, _TileEntry] = {}
+        try:
+            for tx, ty, key in missing:
+                rx = (tx - min_tx) * t + pad
+                ry = (ty - min_ty) * t + pad
+                tile_img = batch_img.crop(Region.from_rect(rx, ry, t, t))
+                entries[key] = self._make_tile_entry(tile_img)
+        finally:
+            batch_img.close()
+        return entries
 
     def _prepare_output(
         self,
@@ -336,113 +438,113 @@ class TiledViewportRender:
         )
 
         with freeze_geometry(nodes):
-            pad: int | None = None
-            for ty in range(ty_min, ty_max + 1):
-                for tx in range(tx_min, tx_max + 1):
-                    tile_screen = Region.from_rect(
-                        ox_int + tx * t, oy_int + ty * t, t, t
-                    )
-                    if not tile_screen.overlaps(canvas_clip_grid):
-                        continue
-                    vis = tile_screen & canvas_clip_grid
-                    tile_local = tile_screen.overlap_with(vis)
-                    out_local = output_grid.overlap_with(vis)
+            visible_tiles: list[tuple[Region, Region, _TileKey]] = []
+            resolved: dict[_TileKey, _TileEntry] = {}
+            missing: list[tuple[int, int, _TileKey]] = []
 
-                    key: _TileKey = (
-                        tx,
-                        ty,
-                        s_x_key,
-                        s_y_key,
-                        interp,
-                        tile_format,
-                        dtype_name,
-                    )
-                    with self._lock:
+            with self._lock:
+                self._flush_invalidations()
+                for ty in range(ty_min, ty_max + 1):
+                    for tx in range(tx_min, tx_max + 1):
+                        tile_screen = Region.from_rect(
+                            ox_int + tx * t, oy_int + ty * t, t, t
+                        )
+                        if not tile_screen.overlaps(canvas_clip_grid):
+                            continue
+                        vis = tile_screen & canvas_clip_grid
+                        tile_local = tile_screen.overlap_with(vis)
+                        out_local = output_grid.overlap_with(vis)
+
+                        key: _TileKey = (
+                            tx,
+                            ty,
+                            s_x_key,
+                            s_y_key,
+                            interp,
+                            tile_format,
+                            dtype_name,
+                        )
+                        visible_tiles.append((tile_local, out_local, key))
                         entry = self._tiles.get(key)
                         if entry is not None:
                             self._tiles.move_to_end(key)
                             self._hits += 1
+                            resolved[key] = entry
                         else:
-                            if pad is None:
-                                pad = _max_scene_padding(nodes, m_view)
-                            entry = self._render_tile(
-                                nodes,
-                                viewport,
-                                tx,
-                                ty,
-                                s_x,
-                                s_y,
-                                tile_format,
-                                interp,
-                                pad,
-                            )
-                            self._store_tile(key, entry)
-                            self._misses += 1
+                            missing.append((tx, ty, key))
 
-                    if entry.empty:
-                        continue
+            new_entries: dict[_TileKey, _TileEntry] = {}
+            if missing:
+                pad = _max_scene_padding(nodes, m_view)
+                new_entries = self._render_tile_batch(
+                    nodes,
+                    viewport,
+                    missing,
+                    s_x,
+                    s_y,
+                    tile_format,
+                    interp,
+                    pad,
+                )
+                resolved.update(new_entries)
 
-                    if (
-                        entry.opaque
-                        and entry.image.format == output.format
-                        and entry.image.dtype == output.dtype
-                    ):
-                        np.copyto(output[out_local], entry.image[tile_local])
-                    else:
-                        tile_view = harmonize_rendered_image(
-                            entry.image.view(tile_local), output
-                        )
-                        blend_normal(output.view(out_local), tile_view)
+            for tile_local, out_local, key in visible_tiles:
+                entry = resolved[key]
+                if entry.empty:
+                    continue
+                if (
+                    entry.opaque
+                    and entry.image.format == output.format
+                    and entry.image.dtype == output.dtype
+                ):
+                    np.copyto(output[out_local], entry.image[tile_local])
+                else:
+                    tile_view = harmonize_rendered_image(
+                        entry.image.view(tile_local), output
+                    )
+                    blend_normal(output.view(out_local), tile_view)
+
+            if new_entries:
+                with self._lock:
+                    for key, entry in new_entries.items():
+                        self._store_tile(key, entry)
+                        self._misses += 1
 
         return output
 
     def invalidate(self, canvas_region: Region | None = None) -> None:
-        """Invalidate all cached tiles or only those overlapping canvas_region."""
+        """Lazily mark all tiles or tiles overlapping canvas_region as dirty."""
         with self._lock:
-            if canvas_region is None:
-                for entry in self._tiles.values():
-                    entry.image.close()
-                self._tiles.clear()
-                self._current_bytes = 0
+            if not self._tiles or self._dirty_all:
                 return
-
-            t = self._tile_size
-            cx0 = float(canvas_region.x.start)
-            cx1 = float(canvas_region.x.end)
-            cy0 = float(canvas_region.y.start)
-            cy1 = float(canvas_region.y.end)
-
-            to_evict: list[_TileKey] = []
-            for key in self._tiles:
-                tx, ty, s_x, s_y, _, _, _ = key
-                u0 = cx0 * s_x
-                u1 = cx1 * s_x
-                v0 = cy0 * s_y
-                v1 = cy1 * s_y
-                if (
-                    (tx + 1) * t > u0
-                    and tx * t < u1
-                    and (ty + 1) * t > v0
-                    and ty * t < v1
-                ):
-                    to_evict.append(key)
-
-            for key in to_evict:
-                self._evict_key(key)
+            if canvas_region is None:
+                self._dirty_all = True
+                self._dirty_regions.clear()
+                return
+            self._dirty_regions.append(canvas_region)
 
     def invalidate_screen(
         self, screen_region: Region, viewport: Viewport
     ) -> None:
-        """Invalidate cached tiles overlapping screen_region in Viewport coordinates."""
-        inv_view = mat_inverse(viewport.view_matrix)
-        canvas_region = rect_to_region(
-            calculate_region_rect(inv_view, screen_region)
-        )
-        self.invalidate(canvas_region)
+        """Lazily mark tiles overlapping screen_region in Viewport coordinates as dirty."""
+        with self._lock:
+            if not self._tiles or self._dirty_all:
+                return
+            inv_view = mat_inverse(viewport.view_matrix)
+            canvas_region = rect_to_region(
+                calculate_region_rect(inv_view, screen_region)
+            )
+            self._dirty_regions.append(canvas_region)
 
     def clear(self) -> None:
-        """Clear all cached tiles while keeping the renderer reusable."""
-        self.invalidate(None)
+        """Immediately release all cached tiles while keeping the renderer reusable."""
+        with self._lock:
+            for entry in self._tiles.values():
+                entry.image.close()
+            self._tiles.clear()
+            self._current_bytes = 0
+            self._dirty_all = False
+            self._dirty_regions.clear()
 
     def close(self) -> None:
         """Release all cached tile buffers and internal renderer scratch memory."""
