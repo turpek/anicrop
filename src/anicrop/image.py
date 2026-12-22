@@ -41,6 +41,27 @@ def get_memory_threshold() -> int | None:
 type ImageIndexer = Region | slice | tuple[Any, ...] | EllipsisType | int
 
 
+def _normalize_fill_color(
+    color: int | float | Sequence[int | float],
+    channels: int,
+    dtype: np.dtype,
+) -> int | float | tuple[int | float, ...]:
+    """Normalize a scalar or channel sequence to match the target channel count and dtype."""
+    if not isinstance(color, (tuple, list)):
+        return color  # type: ignore[return-value]
+    if len(color) == channels:
+        return tuple(color)
+    if len(color) > channels:
+        return tuple(color[:channels])
+    if np.issubdtype(dtype, np.floating):
+        alpha_default: int | float = 1.0
+    elif dtype == np.uint16:
+        alpha_default = 65535
+    else:
+        alpha_default = 255
+    return tuple(color) + (alpha_default,) * (channels - len(color))
+
+
 class Image:
     """A wrapper around an AbstractImageBuffer to provide an image-centric API.
 
@@ -321,39 +342,29 @@ class Image:
         channels = fmt.channels
         shape = (height, width, channels)
 
-        if np.issubdtype(resolved_dtype, np.floating):
-            alpha_default = 1.0
-        elif resolved_dtype == np.uint16:
-            alpha_default = 65535
-        else:
-            alpha_default = 255
-
         is_zero_color = color == 0 or (
             isinstance(color, (tuple, list)) and not any(color)
         )
+        norm_color = _normalize_fill_color(color, channels, resolved_dtype)
 
         if threshold is not None and width * height > threshold:
             mmap_buf = MMapBuffer.create_empty(shape, dtype=resolved_dtype)
             if not is_zero_color:
-                if isinstance(color, (tuple, list)) and len(color) != channels:
-                    if len(color) < channels:
-                        color = tuple(color) + (alpha_default,) * (channels - len(color))
-                    else:
-                        color = tuple(color[:channels])
-                mmap_buf[...] = color
+                mmap_buf[...] = norm_color
                 mmap_buf.flush()
             return cls(mmap_buf, fmt)
 
         if is_zero_color:
             buffer = np.zeros(shape, dtype=resolved_dtype)
         else:
-            if isinstance(color, (tuple, list)) and len(color) != channels:
-                if len(color) < channels:
-                    color = tuple(color) + (alpha_default,) * (channels - len(color))
-                else:
-                    color = tuple(color[:channels])
-            buffer = np.full(shape, color, dtype=resolved_dtype)
+            buffer = np.full(shape, norm_color, dtype=resolved_dtype)
         return cls(buffer, fmt)
+
+    def fill(self, color: int | float | Sequence[int | float] = 0) -> Image:
+        """Fill the image pixels in-place with color, normalizing channels and alpha."""
+        norm_color = _normalize_fill_color(color, self._channels, self.dtype)
+        self[...] = norm_color
+        return self
 
     def resize(self, target_size: tuple[int | float, int | float]) -> Image:
         """Redimensiona a imagem usando a fábrica inteligente Image.new."""

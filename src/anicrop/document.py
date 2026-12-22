@@ -436,12 +436,21 @@ class Document:
         format: ImageFormat = ImageFormat.RGBA,
         interp: InterpMode = InterpMode.LANCZOS,
         cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
     ) -> Image:
         """
         Renderiza a composição final no formato especificado e retorna o objeto Image.
         """
         return self._canvas_render.render_scene(
-            self.stack, self.canvas, format=format, interp=interp, cache=cache
+            self.stack,
+            self.canvas,
+            format=format,
+            interp=interp,
+            cache=cache,
+            dst=dst,
+            clear=clear,
         )
 
     def preview(
@@ -450,13 +459,22 @@ class Document:
         format: ImageFormat = ImageFormat.RGBA,
         interp: InterpMode = InterpMode.LANCZOS,
         cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
     ) -> Image:
         """
         Gera o Preview para renderizar na interface de usuário via Viewport e retorna um objeto Image.
         """
         viewport.set_canvas(self.canvas)
         return self._viewport_render.render_scene(
-            self.stack, viewport, format=format, interp=interp, cache=cache
+            self.stack,
+            viewport,
+            format=format,
+            interp=interp,
+            cache=cache,
+            dst=dst,
+            clear=clear,
         )
 
     def paint(
