@@ -1131,6 +1131,28 @@ Backlog consolidado dos itens 🟡 levantados em `scratch/relatorio_semana.md` a
 - [ ] Proteger `RENDERER_NAMES` em `tests/test_text.py` e `tests/test_text_path.py` com `pytest.mark.skipif(not is_vips_available(), ...)` para ambientes sem `libvips`.
 - [ ] Padronizar docstrings e mensagens de erro dos módulos novos para inglês conforme diretriz global do projeto.
 
+---
+
+## 🎥 40. Primitivas de Reprojeção e Navegação de Buffer no Core (Pan/Zoom Interativo)
+
+Permitir que frontends (ex.: `anicrop-studio`) implementem pan e zoom interativos em 120+ FPS mantendo **100% do processamento de imagem dentro do `anicrop`** (sem OpenCV nem transformações geométricas no código da GUI/Qt).
+
+### 1. `border_value` em `warp_affine` / `warp_perspective` (`src/anicrop/render.py`)
+- [ ] Adicionar parâmetro opcional `border_value` (normalizado pelo formato/canais/dtype do buffer) em `warp_affine` e `warp_perspective`, mantendo `(0, ...)` como padrão.
+- [ ] Evitar preenchimento transparente indesejado ao reprojetar um buffer opaco de `Viewport` em zoom-out (preenchendo bordas externas diretamente com `viewport.bg_color`).
+
+### 2. Reprojeção de Buffer de Viewport por Matriz Delta (`M_delta`)
+- [ ] Expor primitiva pura no `anicrop` para reprojetar um `Image` de snapshot (`src`) em um buffer de destino (`dst`) dadas duas matrizes de câmera (`m_from` -> `m_to`, via $M_{\Delta} = M_{\text{to}} \cdot M_{\text{from}}^{-1}$), com `interp` e `border_value` configuráveis e custo $O(1)$ independente do número de camadas da cena.
+- [ ] Garantir zero alocação extra quando `dst` é fornecido e validação consistente de formato/dtype/dimensões.
+
+### 3. Suporte a *Scroll Blitting* de Buffer + Faixas Sujas (`Pan` Incremental)
+- [ ] Avaliar helper puro para deslocar um `Image` in-place por `(dx_int, dy_int)` pixels inteiros e retornar a lista de `Region` (1 ou 2 faixas estreitas de borda) recém-expostas para recomposição cirúrgica via `ViewportRender.render_patch(..., dst=buf, clear=True)`.
+- [ ] Garantir tratamento seguro de deslocamentos maiores que a largura/altura do buffer (fallback para região inteira) e compatibilidade com `ArrayBuffer` e `MMapBuffer`.
+
+### 4. Testes e Benchmarks
+- [ ] Testes unitários (seguindo §6.1 do `GEMINI.md`) cobrindo `border_value` em `RGBA`/`BGRA`/`RGB`/`GRAY` e `uint8`/`uint16`/`float32`, reprojeção por `M_delta` (zoom-in, zoom-out, pan, âncora arbitrária) e cálculo de faixas de *scroll blitting*.
+- [ ] Benchmark comparando reprojeção de `scene_buf` vs. re-render completo de cena multi-camada.
+
 
 
 
