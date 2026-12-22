@@ -196,7 +196,9 @@ class BaseFrame(ABC):
             cy = float(edit_layer.region.height) * 0.5
             w = m20 * cx + m21 * cy + m22
             if abs(w) <= 1e-9:
-                w = 1.0
+                raise ValueError(
+                    "Projective transform produces singular homogeneous weight at edit center."
+                )
             nx = float(m_total[0, 0]) * cx + float(m_total[0, 1]) * cy + float(m_total[0, 2])
             ny = float(m_total[1, 0]) * cx + float(m_total[1, 1]) * cy + float(m_total[1, 2])
             inv_w2 = 1.0 / (w * w)

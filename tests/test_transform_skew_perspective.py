@@ -14,13 +14,19 @@ from anicrop import (
     Layer,
     LayerCache,
 )
+from anicrop.frame import CanvasFrame
+from anicrop.spatial import Region
 from anicrop.transform import (
     ComposerAbs,
     ComposerRel,
     Transform,
+    calculate_new_corners,
+    has_distortion,
     is_perspective,
+    mat_inverse,
     mat_perspective,
     mat_skew,
+    transform_vector,
 )
 
 
@@ -186,3 +192,95 @@ def test_reactive_history_skew_and_perspective_undo_redo():
     doc.history.redo()
     np.testing.assert_allclose(layer.matrix, warped_matrix)
     assert math.isfinite(float(layer.matrix[2, 0]))
+
+
+@pytest.mark.parametrize(
+    "dst_quad",
+    [
+        pytest.param([(0, 0), (50, 0), (100, 0), (0, 100)], id="three_collinear"),
+        pytest.param([(0, 0), (100, 100), (100, 0), (0, 100)], id="bowtie_self_intersecting"),
+        pytest.param([(0, 0), (100, 0), (20, 20), (0, 100)], id="concave"),
+        pytest.param([(math.nan, 0), (100, 0), (100, 100), (0, 100)], id="non_finite_nan"),
+    ],
+)
+def test_mat_perspective_rejects_degenerate_and_non_convex_quads(dst_quad):
+    """Valida que mat_perspective rejeita quads colineares, bowtie, concavos ou nao finitos."""
+    src = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+    with pytest.raises(ValueError):
+        mat_perspective(src, dst_quad)
+
+
+@pytest.mark.parametrize(
+    ("ax", "ay"),
+    [
+        pytest.param(math.nan, 0.0, id="nan_x"),
+        pytest.param(0.0, math.inf, id="inf_y"),
+    ],
+)
+def test_mat_skew_rejects_non_finite_angles(ax: float, ay: float):
+    """Valida que mat_skew rejeita angulos NaN ou Inf."""
+    with pytest.raises(ValueError):
+        mat_skew(ax, ay)
+
+
+def test_calculate_new_corners_raises_on_horizon_singularity():
+    """Valida que calculate_new_corners lanca ValueError quando um canto cai no horizonte (w == 0)."""
+    m = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.01, 0.0, 1.0]], dtype=np.float64
+    )
+    with pytest.raises(ValueError, match="horizon"):
+        calculate_new_corners(m, (100.0, 100.0))
+
+
+def test_transform_vector_applies_homogeneous_division_and_guards_zero_w():
+    """Valida divisao homogenea em transform_vector e erro explicito quando w == 0."""
+    m = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.01, 0.0, 1.0]], dtype=np.float64
+    )
+    start = Region.from_rect(0, 0, 10, 10)
+    target = Region.from_rect(100, 0, 10, 10)
+
+    vx, vy = transform_vector(m, start, target)
+    assert vx == pytest.approx(50.0)
+    assert vy == pytest.approx(0.0)
+
+    singular_target = Region.from_rect(-100, 0, 10, 10)
+    with pytest.raises(ValueError, match="singular"):
+        transform_vector(m, start, singular_target)
+
+
+def test_has_distortion_aligns_with_is_perspective_for_subtle_projective_terms():
+    """Valida que has_distortion e is_perspective concordam para termos projetivos sutis (1e-6)."""
+    m = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1e-6, 0.0, 1.0]], dtype=np.float64
+    )
+    assert is_perspective(m) is True
+    assert has_distortion(m) is True
+
+
+def test_mat_inverse_always_returns_float64_and_rejects_near_singular_affine():
+    """Valida que mat_inverse retorna float64 mesmo para int64/float32 e rejeita afim quase singular."""
+    int_mat = np.array([[2, 0, 4], [0, 2, 6], [0, 0, 1]], dtype=np.int64)
+    inv_int = mat_inverse(int_mat)
+    assert inv_int.dtype == np.float64
+    np.testing.assert_allclose(inv_int @ int_mat, np.identity(3, dtype=np.float64))
+
+    f32_mat = np.array([[2, 0, 4], [0, 2, 6], [0, 0, 1]], dtype=np.float32)
+    assert mat_inverse(f32_mat).dtype == np.float64
+
+    near_singular = np.array(
+        [[1e-8, 0.0, 0.0], [0.0, 1e-8, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64
+    )
+    with pytest.raises(np.linalg.LinAlgError):
+        mat_inverse(near_singular)
+
+
+def test_screen_scale_raises_when_projective_weight_is_zero_at_center():
+    """Valida que BaseFrame.screen_scale lanca ValueError quando w == 0 no centro do edit."""
+    layer = make_solid_layer(100, 100)
+    frame = CanvasFrame(layer, Canvas.from_size(200, 200))
+    frame._matrix = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.02, 0.0, 1.0]], dtype=np.float64
+    )
+    with pytest.raises(ValueError, match="singular"):
+        frame.screen_scale(layer.edits[0])

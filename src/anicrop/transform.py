@@ -29,15 +29,14 @@ def corners_to_rect(
 
 
 def has_distortion(matrix: np.ndarray) -> bool:
-    """Retorna True se a matriz contiver distorção afim (rotação, escala != 1 ou cisalhamento)."""
+    """Retorna True se a matriz contiver distorção afim (rotação, escala != 1, cisalhamento) ou projetiva."""
+    if is_perspective(matrix):
+        return True
     return not (
         math.isclose(float(matrix[0, 0]), 1.0, abs_tol=1e-5)
         and math.isclose(float(matrix[1, 1]), 1.0, abs_tol=1e-5)
         and math.isclose(float(matrix[0, 1]), 0.0, abs_tol=1e-5)
         and math.isclose(float(matrix[1, 0]), 0.0, abs_tol=1e-5)
-        and math.isclose(float(matrix[2, 0]), 0.0, abs_tol=1e-5)
-        and math.isclose(float(matrix[2, 1]), 0.0, abs_tol=1e-5)
-        and math.isclose(float(matrix[2, 2]), 1.0, abs_tol=1e-5)
     )
 
 
@@ -76,18 +75,28 @@ def calculate_new_corners(
         y3 = m10 * x + m11 * y_h + m12
     else:
         w0 = m20 * x + m21 * y + m22
+        w1 = m20 * x_w + m21 * y + m22
+        w2 = m20 * x_w + m21 * y_h + m22
+        w3 = m20 * x + m21 * y_h + m22
+        if (
+            abs(w0) <= 1e-9
+            or abs(w1) <= 1e-9
+            or abs(w2) <= 1e-9
+            or abs(w3) <= 1e-9
+        ):
+            raise ValueError(
+                "Projective transform maps a corner onto the horizon (w == 0)."
+            )
+
         x0 = (m00 * x + m01 * y + m02) / w0
         y0 = (m10 * x + m11 * y + m12) / w0
 
-        w1 = m20 * x_w + m21 * y + m22
         x1 = (m00 * x_w + m01 * y + m02) / w1
         y1 = (m10 * x_w + m11 * y + m12) / w1
 
-        w2 = m20 * x_w + m21 * y_h + m22
         x2 = (m00 * x_w + m01 * y_h + m02) / w2
         y2 = (m10 * x_w + m11 * y_h + m12) / w2
 
-        w3 = m20 * x + m21 * y_h + m22
         x3 = (m00 * x + m01 * y_h + m02) / w3
         y3 = (m10 * x + m11 * y_h + m12) / w3
 
@@ -187,6 +196,10 @@ def mat_scale(sx: float, sy: float) -> np.ndarray:
 
 def mat_skew(angle_x: float = 0.0, angle_y: float = 0.0) -> np.ndarray:
     """Cria matriz afim 3x3 de cisalhamento (shear) a partir de ângulos em graus."""
+    if not (math.isfinite(angle_x) and math.isfinite(angle_y)):
+        raise ValueError(
+            f"Skew angles must be finite, got ({angle_x}, {angle_y})."
+        )
     if abs(angle_x) >= 90.0 or abs(angle_y) >= 90.0:
         raise ValueError(
             f"Skew angles must be strictly between -90 and 90 degrees, got ({angle_x}, {angle_y})."
@@ -202,6 +215,34 @@ def mat_skew(angle_x: float = 0.0, angle_y: float = 0.0) -> np.ndarray:
     )
 
 
+def _validate_convex_quad(points: Sequence[Point2D], label: str) -> list[tuple[float, float]]:
+    """Valida que os 4 pontos são finitos, não-colineares e formam um quadrilátero convexo simples."""
+    pts: list[tuple[float, float]] = []
+    for x, y in points:
+        xf, yf = float(x), float(y)
+        if not (math.isfinite(xf) and math.isfinite(yf)):
+            raise ValueError(f"Non-finite point ({x}, {y}) in {label} quad.")
+        pts.append((xf, yf))
+
+    signs: list[int] = []
+    for i in range(4):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % 4]
+        x2, y2 = pts[(i + 2) % 4]
+        cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        if abs(cross) <= 1e-9:
+            raise ValueError(
+                f"Degenerate or collinear points in {label} quad for perspective transform."
+            )
+        signs.append(1 if cross > 0.0 else -1)
+
+    if len(set(signs)) != 1:
+        raise ValueError(
+            f"Self-intersecting or concave {label} quad is not valid for perspective transform."
+        )
+    return pts
+
+
 def mat_perspective(
     src_points: Sequence[Point2D],
     dst_points: Sequence[Point2D],
@@ -210,10 +251,12 @@ def mat_perspective(
     if len(src_points) != 4 or len(dst_points) != 4:
         raise ValueError("Perspective transform requires exactly 4 source and 4 destination points.")
 
+    src = _validate_convex_quad(src_points, "source")
+    dst = _validate_convex_quad(dst_points, "destination")
+
     A = np.zeros((8, 8), dtype=np.float64)
     b = np.zeros(8, dtype=np.float64)
-    for i, ((x, y), (u, v)) in enumerate(zip(src_points, dst_points)):
-        xf, yf, uf, vf = float(x), float(y), float(u), float(v)
+    for i, ((xf, yf), (uf, vf)) in enumerate(zip(src, dst)):
         r0 = 2 * i
         r1 = r0 + 1
         A[r0] = [xf, yf, 1.0, 0.0, 0.0, 0.0, -uf * xf, -uf * yf]
@@ -226,7 +269,7 @@ def mat_perspective(
     except np.linalg.LinAlgError as exc:
         raise ValueError("Degenerate or collinear points in perspective transform.") from exc
 
-    return np.array(
+    H = np.array(
         [
             [h[0], h[1], h[2]],
             [h[3], h[4], h[5]],
@@ -234,6 +277,9 @@ def mat_perspective(
         ],
         dtype=np.float64,
     )
+    if not np.all(np.isfinite(H)) or abs(float(np.linalg.det(H))) <= 1e-12:
+        raise ValueError("Degenerate homography matrix in perspective transform.")
+    return H
 
 
 def is_perspective(matrix: np.ndarray, atol: float = 1e-9) -> bool:
@@ -291,7 +337,7 @@ def mat_edit_final(edit_layer: EditLayer, matrix_final: np.ndarray):
 
 
 def mat_inverse(matrix: np.ndarray) -> np.ndarray:
-    """Inverte uma matriz 3x3 com fast-path analítico fechado para matrizes afins."""
+    """Inverte uma matriz 3x3 em float64 com fast-path analítico fechado para matrizes afins."""
     if matrix[2, 0] == 0.0 and matrix[2, 1] == 0.0 and matrix[2, 2] == 1.0:
         a = float(matrix[0, 0])
         b = float(matrix[0, 1])
@@ -301,21 +347,22 @@ def mat_inverse(matrix: np.ndarray) -> np.ndarray:
         ty = float(matrix[1, 2])
 
         det = a * d - b * c
-        if abs(det) > 1e-12:
-            inv_det = 1.0 / det
-            inv = np.empty((3, 3), dtype=matrix.dtype)
-            inv[0, 0] = d * inv_det
-            inv[0, 1] = -b * inv_det
-            inv[0, 2] = (b * ty - d * tx) * inv_det
-            inv[1, 0] = -c * inv_det
-            inv[1, 1] = a * inv_det
-            inv[1, 2] = (c * tx - a * ty) * inv_det
-            inv[2, 0] = 0.0
-            inv[2, 1] = 0.0
-            inv[2, 2] = 1.0
-            return inv
+        if abs(det) <= 1e-12:
+            raise np.linalg.LinAlgError("Singular affine matrix.")
+        inv_det = 1.0 / det
+        inv = np.empty((3, 3), dtype=np.float64)
+        inv[0, 0] = d * inv_det
+        inv[0, 1] = -b * inv_det
+        inv[0, 2] = (b * ty - d * tx) * inv_det
+        inv[1, 0] = -c * inv_det
+        inv[1, 1] = a * inv_det
+        inv[1, 2] = (c * tx - a * ty) * inv_det
+        inv[2, 0] = 0.0
+        inv[2, 1] = 0.0
+        inv[2, 2] = 1.0
+        return inv
 
-    return np.linalg.inv(matrix)
+    return np.linalg.inv(np.asarray(matrix, dtype=np.float64))
 
 
 def transform_vector(
@@ -326,11 +373,16 @@ def transform_vector(
     """Calcula o vetor offset entre duas regiões e o projeta através de uma matriz 3x3 (sem translação)."""
     dx, dy = (target_region - start_region).top_left
 
-    m_rot_scale = matrix.copy()
+    m_rot_scale = np.asarray(matrix, dtype=np.float64).copy()
     m_rot_scale[:2, 2] = 0.0
 
     vec = m_rot_scale @ np.array([dx, dy, 1.0], dtype=np.float64)
-    return float(vec[0]), float(vec[1])
+    w = float(vec[2])
+    if abs(w) <= 1e-9:
+        raise ValueError(
+            "Projective transform produces singular homogeneous weight w == 0."
+        )
+    return float(vec[0] / w), float(vec[1] / w)
 
 
 class TransformBase(ABC):
