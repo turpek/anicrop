@@ -304,7 +304,7 @@ class StrokeEffect(Effect):
         if self._position == StrokePosition.INSIDE:
             return (0, 0, 0, 0)
 
-        scale = _matrix_max_scale(matrix)
+        scale = _matrix_uniform_scale(matrix)
         half_factor = 0.5 if self._position == StrokePosition.CENTER else 1.0
         pad = int(math.ceil(self._width * half_factor * scale)) + 2
         return (pad, pad, pad, pad)
@@ -324,7 +324,8 @@ class StrokeEffect(Effect):
 
         if self._position == StrokePosition.OUTSIDE:
             sdf = _compute_alpha_sdf(src_a, pad_border=False)
-            stroke_cov = np.clip(eff_w + 0.5 - sdf, 0.0, 1.0)
+            outside_mask = np.clip(sdf + 1.5, 0.0, 1.0)
+            stroke_cov = np.clip(eff_w + 0.5 - sdf, 0.0, 1.0) * outside_mask
             stroke_a = stroke_cov * eff_opacity
             out_c, out_a = _porter_duff_over(src_c, src_a, color_vec, stroke_a)
             return _pack_image(out_c, out_a, image.format.with_alpha, image.dtype)
@@ -626,7 +627,9 @@ def _rgb_float_to_format(rgb_f32: np.ndarray, fmt: ImageFormat) -> np.ndarray:
         m = np.where(max_c > 1e-7, (1.0 - rgb_f32[..., 1] - k) / denom, 0.0)
         y = np.where(max_c > 1e-7, (1.0 - rgb_f32[..., 2] - k) / denom, 0.0)
         return np.stack([c, m, y, k], axis=2).astype(np.float32)
-    return rgb_f32
+    if fmt in (ImageFormat.RGB, ImageFormat.RGBA, ImageFormat.PRGBA, ImageFormat.RGBX):
+        return rgb_f32
+    raise ValueError(f"Unsupported image format for GradientOverlayEffect: {fmt}.")
 
 
 class GradientOverlayEffect(Effect):

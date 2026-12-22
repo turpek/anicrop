@@ -320,12 +320,13 @@ class ShapeLayer(BaseLayer, AbstractShapeLayer):
         """Cria um buffer base transparente compatível com o formato e dtype da camada."""
         return Image.new(size, format, color=(0, 0, 0, 0), dtype=dtype)
 
-    def rasterize(self, scale: float = 1.0) -> Layer:
+    def rasterize(self, scale: float = 1.0, dtype: Any = None) -> Layer:
         """Converte a ShapeLayer em uma Layer raster independente preservando transform, máscara e efeitos."""
+        target_dtype = np.uint8 if dtype is None else np.dtype(dtype)
         rendered = self._edit_shape.render(
             scale=scale,
             format=self._format,
-            dtype=np.uint8,
+            dtype=target_dtype,
         )
         raster = Layer(
             rendered,
