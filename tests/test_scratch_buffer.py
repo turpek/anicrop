@@ -270,3 +270,41 @@ def test_render_patch_alternating_gray_and_rgba_does_not_explode_scratch():
 
     assert len(patches) > 20
     assert all(p is not None for p in patches)
+
+
+@pytest.mark.parametrize(
+    "req_size, expected_shape",
+    [
+        pytest.param((0.3, 12.0), (12, 1, 4), id="subpixel_width"),
+        pytest.param((12.0, 0.2), (1, 12, 4), id="subpixel_height"),
+        pytest.param((0.25, 0.4), (1, 1, 4), id="subpixel_both"),
+    ],
+)
+def test_scratch_buffer_configure_clamps_subpixel_positive_size(
+    req_size: tuple[float, float],
+    expected_shape: tuple[int, int, int],
+):
+    """Ensure positive subpixel sizes allocate at least 1x1 pixel matching Region.to_int()."""
+    buf = ScratchBuffer()
+    buf.configure(req_size, ImageFormat.RGBA)
+    arr = buf[Region.from_size(*req_size)]
+
+    assert arr.shape == expected_shape
+    buf.close()
+
+
+@pytest.mark.parametrize(
+    "bad_size",
+    [
+        pytest.param((0, 10), id="zero_width"),
+        pytest.param((10, 0), id="zero_height"),
+        pytest.param((-2.0, 10.0), id="negative_width"),
+    ],
+)
+def test_scratch_buffer_configure_rejects_non_positive_size(
+    bad_size: tuple[float, float],
+):
+    """Ensure configure rejects zero or negative dimensions explicitly."""
+    buf = ScratchBuffer()
+    with pytest.raises(ValueError, match="greater than zero"):
+        buf.configure(bad_size, ImageFormat.RGBA)

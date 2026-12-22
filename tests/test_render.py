@@ -1686,3 +1686,64 @@ def test_document_render_and_preview_forward_dst_and_clear():
     assert out_vp is vp_dst
     np.testing.assert_array_equal(vp_dst[5, 5], [255, 0, 0, 255])
     np.testing.assert_array_equal(vp_dst[35, 55], [40, 50, 60, 255])
+
+
+@pytest.mark.parametrize(
+    "canvas_size, pos, scale, angle",
+    [
+        pytest.param((800, 600), (799.7, 100.0), (1.0, 1.0), 15.0, id="right_edge_subpixel"),
+        pytest.param((800, 600), (100.0, 599.7), (1.0, 1.0), 15.0, id="bottom_edge_subpixel"),
+        pytest.param((800, 600), (799.5, 100.0), (1.0, 1.0), 0.0, id="half_pixel_edge_even"),
+        pytest.param((801, 600), (799.5, 100.0), (1.0, 1.0), 0.0, id="half_pixel_edge_odd"),
+        pytest.param((200, 200), (100.2, 100.2), (0.01, 0.01), 15.0, id="interior_subpixel_scaled"),
+    ],
+)
+def test_render_scene_handles_subpixel_layer_at_edge_and_interior(
+    canvas_size: tuple[int, int],
+    pos: tuple[float, float],
+    scale: tuple[float, float],
+    angle: float,
+):
+    """Ensure subpixel edge slivers and subpixel interior layers render without allocation errors."""
+    canvas = Canvas.from_size(*canvas_size, bg_color=(10, 20, 30, 255))
+    layer = make_layer(30, 30, color=(255, 0, 0, 255))
+    layer.transform.scale(*scale).rotate(angle).translate(*pos)
+
+    out = CanvasRender().render_scene([layer], canvas, interp=InterpMode.LINEAR)
+
+    assert out.size == canvas_size
+
+
+def test_viewport_render_handles_zoom_edge_subpixel_sliver():
+    """Ensure ViewportRender culls and renders cleanly when a scaled layer leaves a 0.3px sliver at the viewport border."""
+    canvas = Canvas.from_size(800, 600, bg_color=(0, 0, 0, 255))
+    layer = make_layer(60, 60, color=(255, 128, 0, 255))
+    layer.transform.scale(1.2, 1.2)
+    layer.region = Region.from_rect(799.7, 100.0, 60.0, 60.0)
+    layer.transform.translate(799.7 - layer.global_region.x.start, 0.0)
+
+    vp = Viewport((800, 600), canvas=canvas)
+    frame = ViewportFrame(layer, vp)
+    out = ViewportRender().render_scene([layer], vp, interp=InterpMode.LINEAR)
+
+    assert frame.dst_region is None
+    assert out.size == (800, 600)
+
+
+def test_render_patch_subpixel_edge_culling_and_interior_allocation():
+    """Ensure render_patch culls subpixel slivers outside the discrete edge and allocates 1px patches in the interior."""
+    canvas = Canvas.from_size(100, 100, bg_color=(0, 0, 0, 255))
+    layer = make_layer(100, 100, color=(200, 50, 50, 255))
+    renderer = CanvasRender()
+    full_dst = Image.new((100, 100), ImageFormat.RGBA, color=(0, 0, 0, 255))
+
+    culled = renderer.render_patch(
+        [layer], canvas, Region.from_rect(99.7, 10.0, 5.0, 20.0), dst=full_dst
+    )
+    interior = renderer.render_patch(
+        [layer], canvas, Region.from_rect(20.2, 20.0, 0.3, 10.0)
+    )
+
+    assert culled is None
+    assert interior is not None
+    assert interior.size == (1, 10)
