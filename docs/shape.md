@@ -34,7 +34,8 @@ text.effects.add(GradientOverlayEffect(bg_grad, opacity=1.0))
 Regras:
 - Exige ao menos 2 stops `(pos, color)` (posições clampadas em `[0.0, 1.0]` e ordenadas automaticamente).
 - `radius` deve ser estritamente positivo (`> 0`).
-- Suporta `RGBA`, `BGRA`, `PRGBA`, `GRAY_ALPHA`, `RGB`, `BGR`, `GRAY`, `CMYK*` e dtypes `uint8`, `uint16` e `float32`.
+- Suporta `RGBA`, `BGRA`, `PRGBA`, `GRAY_ALPHA`, `RGB`, `BGR`, `GRAY` e dtypes `uint8`, `uint16` e `float32`.
+- `sample_rgba_float(width, height, roi=None)` aceita um recorte opcional `roi=(rx, ry, rw, rh)` para amostrar apenas uma sub-região com paridade bit-a-bit ao gradiente completo.
 
 ---
 
@@ -50,22 +51,22 @@ Regras:
 | `EditShape.rounded_rect(w, h, corner_radius=12, ...)` | SDF analítico (Inigo Quilez) | Cards, botões, badges |
 | `EditShape.circle(radius, ...)` | SDF euclidiano exato | Emblemas, avatares, ícones |
 | `EditShape.ellipse(w, h, ...)` | SDF elíptico normalizado por gradiente | Óvalos, sombras, badges |
-| `EditShape.polygon(points, *, width=None, height=None, ...)` | Superamostragem 2× AA (`cv2.fillPoly`) | Setas, pentágonos, formas livres |
-| `EditShape.star(outer_radius, inner_radius=None, points=5, ...)` | Superamostragem 2× AA | Estrelas, selos, destaques |
-| `EditShape.line(start, end, *, stroke_color=..., stroke_width=4)` | SDF exato de segmento | Linhas guia, divisórias |
+| `EditShape.polygon(points, *, width=None, height=None, ...)` | Preenchimento 2× AA (`cv2.fillPoly`) + traço SDF analítico | Setas, pentágonos, formas livres |
+| `EditShape.star(outer_radius, inner_radius=None, points=5, ...)` | Preenchimento 2× AA + traço SDF analítico | Estrelas, selos, destaques |
+| `EditShape.line(start, end, *, stroke_color=..., stroke_width=4, width=None, height=None)` | SDF exato de segmento | Linhas guia, divisórias |
 
 - `fill` aceita **cor RGB/RGBA**, **`Gradient`** ou **`None`** (moldura vazada apenas com contorno).
 - Contornos em formas fechadas (`rect`, `rounded_rect`, `ellipse`) são aplicados para dentro da silhueta, preservando exatamente a bounding box `(width, height)`.
-- Pode ser renderizado diretamente sem camada: `EditShape.circle(32, fill=(255, 80, 80)).render(scale=2.0)`.
+- Pode ser renderizado diretamente sem camada (inclusive restrito a um recorte `roi: Region`): `EditShape.circle(32, fill=(255, 80, 80)).render(scale=2.0, roi=...)`.
 
 ---
 
-## 3. Camada Vetorial (`anicrop.shape_layer.ShapeLayer`)
+## 3. Camada Vetorial (`anicrop.shape_layer.ShapeLayer`) e `ShapeBuffer`
 
-`ShapeLayer(BaseLayer, AbstractShapeLayer)` integra `EditShape` ao pipeline padrão via adaptador `_ShapeRenderEdit(EditLayer)`:
+`ShapeLayer(BaseLayer, AbstractShapeLayer)` integra `EditShape` ao pipeline padrão via adaptador `_ShapeRenderEdit(EditLayer)` e o buffer procedural preguiçoso **`ShapeBuffer(AbstractImageBuffer)`**:
 
-- **Nitidez vetorial sob zoom:** `get_lod(scale)` rasteriza na escala efetiva da câmera/transformação (quantizada em múltiplos de `0.25` com cache LRU thread-safe).
-- **Auto-Size vs Caixa Fixa:** `ShapeGeometry` acompanha automaticamente `edit_shape.size` (`is_auto_size=True`); redimensionamentos explícitos (`region`, `layout.resize_bounds`, `layout.fit`, `content.crop`) fixam a moldura (`LayerGeometry`) e `layout.fit_content(auto_size=True)` restaura o modo automático.
+- **Nitidez vetorial sob zoom + rasterização por ROI ($O(\text{viewport})$):** `get_lod(scale)` (quantizada em múltiplos de `0.25` no intervalo `[0.1, 8.0]`) retorna uma `Image` apoiada em `ShapeBuffer` em $O(1)$ sem alocar pixels. Apenas a sub-região visível fatiada pelo renderizador (`without_distortion` / `warp_patch` / `render_patch`) é rasterizada sob demanda via `EditShape.render(..., roi=...)`. Formas pequenas (`<= 512×512`) cacheiam o raster completo na primeira leitura para *pan* instantâneo.
+- **Auto-Size vs Caixa Fixa:** `ShapeGeometry` acompanha automaticamente `edit_shape.size` (`is_auto_size=True`); `layout.resize_bounds`, `layout.fit` e `content.crop` instalam `FitGeometry`, enquanto atribuição direta em `region` ou `layout.fit_content(auto_size=False)` fixam via `LayerGeometry`; `layout.fit_content(auto_size=True)` restaura o modo automático.
 - **Integração completa:**
   - `Document.add_shape(shape, name="...", region=..., opacity=..., blend_mode=..., format=...)`
   - `Layout` (`ShapeLayoutStrategy`: `fit`, `align`, `pin`, `resize_bounds`, `fit_content`)

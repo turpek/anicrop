@@ -267,8 +267,8 @@ O `ScratchBuffer` (que implementa `AbstractScratchBuffer`) é um buffer volátil
    Configurar o buffer via `configure(size, fmt, dtype)` apenas registra as dimensões pretendidas. O array NumPy só é efetivamente alocado quando o método `__getitem__` for chamado com uma `Region`.
 2. **Reutilização Zero-Copy:**
    Se uma operação subsequente solicitar dimensões menores ou iguais às já alocadas (e mantiver o mesmo `ImageFormat` e `dtype`), o buffer reaproveita exatamente o mesmo bloco de memória contíguo na RAM, retornando um *slice* sem custo de realocação.
-3. **Crescimento Amortizado ($1.5\times$) e Limpeza de Buffers Antigos:**
-   Quando dimensões maiores ou formatos diferentes são necessários, a capacidade interna é expandida multiplicando a dimensão anterior por um fator de $1.5\times$. Se o buffer anterior utilizava memória mapeada em disco (`MMapBuffer`), o buffer anterior é explicitamente fechado (`close()`) antes da nova alocação, garantindo a eliminação imediata de arquivos temporários órfãos em `/dev/shm`.
+3. **Crescimento Amortizado ($1.5\times$) por Eixo e Realocação Limpa em Troca de Formato/Dtype:**
+   Quando o mesmo `ImageFormat` e `dtype` são mantidos mas alguma dimensão excede a capacidade atual, o fator de crescimento $1.5\times$ é aplicado **somente no eixo que cresceu**, mantendo o outro eixo estável. Quando há troca de `ImageFormat` ou `dtype`, o buffer anterior é fechado (`close()`), a referência interna é limpa e uma nova alocação é criada no tamanho exato `(w, h)` requisitado (evitando crescimento exponencial ao alternar formatos como `GRAY ↔ RGBA` em `render_patch`). Se o buffer anterior utilizava memória mapeada em disco (`MMapBuffer`), o arquivo temporário em `/dev/shm` é liberado imediatamente.
 4. **Ciclo de Vida da Flag `was_used`:**
    A propriedade `buf.was_used` é inicializada como `False`, vira `True` ao acessar fatias de memória e reseta automaticamente a cada nova chamada de `buf.configure()`.
 

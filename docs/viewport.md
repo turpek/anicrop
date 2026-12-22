@@ -67,11 +67,16 @@ A classe `Viewport` representa o retângulo da janela de exibição (ex: um pain
   - `fit(ref: LayoutRef) -> bool`: Enquadra a câmera para abranger a região de referência preservando proporções.
   - `fit_content(container: Container | Sequence[BaseLayer] | None = None) -> bool`: Enquadra o Canvas associado quando `container=None`, ou a ROI de conteúdo visível do contêiner restrita à área do Canvas.
   - `align(ref: LayoutRef, anchor_x: float = 0.5, anchor_y: float = 0.5) -> bool`: Desloca a câmera para alinhar a janela visível sobre a referência sem alterar o zoom atual.
+  - `pin(point: Point | tuple[float, float], anchor_x: float = 0.5, anchor_y: float = 0.5) -> bool`: Centraliza ou ancora uma coordenada global do Canvas na posição normalizada da Viewport.
   - `resize_bounds(new_width: float, new_height: float, anchor_x: float = 0.5, anchor_y: float = 0.5) -> bool`: Redimensiona a janela de exibição da Viewport preservando o ponto focal ancorado.
 
-#### `@property roi_matrix -> ndarray`
-- **Descrição**: Calcula e retorna a matriz de transformação 3x3 para a Região de Interesse (ROI - Region of Interest), combinando a escala com a translação do topo-esquerdo: `mat_pivot(scale, size) @ mat_translation(-x, -y)`.
-- **Retorno**: `np.ndarray` (matriz 3x3 `float32`).
+#### `@property roi_matrix -> ndarray` / `@property view_matrix -> ndarray`
+- **Descrição**: `roi_matrix` retorna a matriz 3×3 (`float64`) de zoom e pan (`mat_pivot(scale, size) @ mat_translation(-x, -y)`). `view_matrix` combina `roi_matrix @ fit_matrix()` projetando coordenadas do Canvas diretamente para coordenadas de tela da Viewport.
+- **Retorno**: `np.ndarray` (matriz 3×3 `float64`).
+
+#### `canvas_to_screen(point: Point | tuple[float, float]) -> Point` / `screen_to_canvas(point: Point | tuple[float, float]) -> Point`
+- **Descrição**: Converte pontos 2D entre o espaço do `Canvas` e o espaço de tela da `Viewport` utilizando `view_matrix` e sua inversa.
+- **Retorno**: `Point`.
 
 #### `fit_matrix() -> ndarray`
 - **Descrição**: Calcula a matriz de transformação necessária para encolher/expandir e centralizar perfeitamente o Canvas vinculado dentro do espaço da Viewport.
@@ -113,3 +118,10 @@ viewport.zoom *= 1.2
 preview = doc.preview(viewport)
 preview.save("preview_camera.png")
 ```
+
+---
+
+## 3. Comportamento de `preview()` em Editores (Fundo e *Pasteboard*)
+
+- **Fundo da Viewport vs `Canvas.bg_color`:** `doc.preview(viewport)` preenche a saída com `viewport.bg_color` (não aplica `doc.canvas.bg_color`, que é usado em `doc.render()` e `doc.export()`). Em editores com pipeline em 3 estágios (1. fundo/prancheta/xadrez da folha; 2. camadas do documento com `viewport.bg_color=(0, 0, 0, 0)`; 3. guias/seleção/alças), a representação visual do Canvas fica isolada no Estágio 1.
+- **Conteúdo fora do Canvas (*Pasteboard*):** diferentemente de `doc.render()`, que recorta aos limites de `doc.canvas`, `doc.preview(viewport)` renderiza camadas posicionadas fora da área do Canvas enquanto estiverem dentro da janela da `Viewport`.

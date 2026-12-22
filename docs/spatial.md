@@ -18,7 +18,7 @@ O módulo `anicrop.spatial` fornece as primitivas de geometria bidimensional con
   - Comparações com tuplas/outros pontos utilizam `math.isclose` com tolerância de `1e-4`, evitando discrepâncias por resíduos de ponto flutuante.
 - **`to_int(mode: str = 'round') -> tuple[int, int]`**:
   - Converte as coordenadas contínuas para inteiros discretos.
-  - Modos suportados: `'round'` (arredondamento padrão), `'floor'` (piso) e `'ceil'` (teto).
+  - Modos suportados: `'round'` (arredondamento padrão), `'floor'` (piso) e `'ceil'` (teto), com tolerância de `1e-9` contra ruído de ponto flutuante em `'floor'`/`'ceil'`.
 
 ```python
 from anicrop.spatial import Point
@@ -43,7 +43,8 @@ print(p.to_int("floor"))  # (10, 20)
 - **`@property start -> float`**: Posição inicial do intervalo (suporta coordenadas negativas).
 - **`@property length -> float`**: Comprimento do intervalo (deve ser $> 0$).
 - **`@property end -> float`**: Posição final (`start + length`).
-- **`to_int(mode: str = 'round') -> Span`**: Retorna uma nova instância de `Span` com coordenadas e comprimento discretizados em inteiros.
+- **`to_int(mode: str = 'round') -> Span`**: Retorna uma nova instância de `Span` com `start` e `length` discretizados de forma independente (`'round'`, `'floor'`, `'ceil'`). Ideal para posicionar objetos/camadas preservando o tamanho sem *size drift*.
+- **`round_out() -> Span`**: Arredonda ambas as bordas para fora (`floor(start)` → `ceil(end)`, com tolerância `1e-9` contra ruído de ponto flutuante), retornando o menor intervalo inteiro que engloba 100% do intervalo contínuo. Ideal para *dirty rects*, ROIs de leitura (`warp_patch`) e recortes onde perder 1 px na borda causaria artefato.
 - **`to_slice(mode: str = 'round') -> slice`**: Converte o intervalo contínuo em um `slice(start_idx, start_idx + len_idx)` nativo do Python, garantindo que o tamanho fatiado seja exatamente `max(1, round(length))` sem desvios de subpixel.
 - **Operadores**:
   - `span + offset` / `span - offset`: Deslocamento puro preservando rigorosamente o `length` original.
@@ -106,7 +107,7 @@ print(p.to_int("floor"))  # (10, 20)
 - **Uso Idiomático**: Ideal para transladar camadas sem acúmulo de erro de arredondamento (*anti-drift*):
   ```python
   layer.region += (150.0, 200.0)  # Desloca a região local em X e Y
-```
+  ```
 - **Tipos de `offset` aceitos**:
   - `float` / `int`: Desloca X e Y pelo mesmo valor.
   - `tuple[float, float]` / `Point`: Desloca `(dx, dy)`.
@@ -154,7 +155,10 @@ print(p.to_int("floor"))  # (10, 20)
 - **Retorno**: Nova `Region` contraída.
 
 #### `to_int(mode: str = 'round') -> Region`
-- **Descrição**: Converte ambos os Spans X e Y em inteiros discretos, retornando uma nova instância de `Region`.
+- **Descrição**: Converte ambos os Spans X e Y em inteiros discretos (`start` e `length` independentes), retornando uma nova instância de `Region`. Ideal para ancorar camadas/buffers preservando suas dimensões.
+
+#### `round_out() -> Region`
+- **Descrição**: Arredonda ambos os eixos X e Y para fora (`floor(start)` → `ceil(end)` com tolerância `1e-9`), retornando a menor `Region` inteira que engloba totalmente a região contínua. Ideal para *dirty rects*, ROIs de warp e janelas de cobertura de pixels.
 
 #### `to_slice(mode: str = 'round') -> tuple[slice, slice]`
 - **Descrição**: Converte a região 2D em uma tupla `(slice_y, slice_x)` para fatiamento matricial direto no NumPy (`array[region.to_slice()]`).

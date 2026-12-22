@@ -111,7 +111,7 @@ O `Document` implementa o protocolo completo de contêiner Python para manipula�
 - **Retorno**: `Image`.
 
 #### `preview(viewport: Viewport, format: ImageFormat = ImageFormat.RGBA, interp: InterpMode = InterpMode.LANCZOS, cache: AbstractLayerCache | None = None) -> Image`
-- **Descrição**: Renderiza a cena atual visível dentro da janela de observação (`Viewport`) informada e retorna o objeto [`Image`](image.md).
+- **Descrição**: Renderiza a cena atual visível dentro da janela de observação (`Viewport`) informada e retorna o objeto [`Image`](image.md). Utiliza `viewport.bg_color` como fundo (não aplica `doc.canvas.bg_color`, reservado a `render()`/`export()`) e mantém visível conteúdo fora dos limites de `doc.canvas` (*pasteboard*).
 - **Parâmetros**:
   - `viewport` (`Viewport`): Janela contendo dimensões, zoom e posição da câmera.
   - `cache` (`AbstractLayerCache | None`): Cache incremental opcional (`LayerCache`).
