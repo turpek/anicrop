@@ -21,6 +21,7 @@ from anicrop.frame import (
     SurfaceProtocol,
     ViewportFrame,
     calculate_effective_region,
+    clip_to_discrete_grid,
 )
 from anicrop.image import Image, ImageFormat
 from anicrop.interfaces.buffer import AbstractScratchBuffer
@@ -587,7 +588,10 @@ class SceneTraverser:
                 child_view: Region | None = frame.dst_region
                 if item.frame.clips_children and frame._unpadded_bounds != frame.bounds:
                     child_view = (
-                        frame._unpadded_bounds & frame.dst_region
+                        clip_to_discrete_grid(
+                            frame._unpadded_bounds & frame.dst_region,
+                            frame.dst_region,
+                        )
                         if frame._unpadded_bounds.overlaps(frame.dst_region)
                         else None
                     )
@@ -604,15 +608,17 @@ class SceneTraverser:
                         [self.surface.dtype, *(img.dtype for img in child_imgs)]
                     )
                     buffer = Image.new(
-                        frame.dst_region.size,
+                        frame.dst_region.to_int().size,
                         group_format,
                         dtype=group_dtype,
                     )
-                    blend_target = (
-                        buffer.view(frame.dst_region.overlap_with(child_view))
-                        if child_view is not None and child_view != frame.dst_region
-                        else buffer
-                    )
+                    if child_view is not None and child_view != frame.dst_region:
+                        local_child = frame.dst_region.to_int().overlap_with(
+                            child_view.to_int()
+                        )
+                        blend_target = buffer.view(local_child)
+                    else:
+                        blend_target = buffer
                     blend_rendered_images(reversed(children_items), blend_target)
                     group_image = apply_post_processing(
                         buffer, item, frame, self.interp
@@ -676,8 +682,9 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         interp: InterpMode,
     ) -> Image | None:
         """Renderiza um único edit exatamente 1 vez com reciclagem de buffer e fast-path zero-copy."""
+        dst_size = plan.dst_region.to_int().size  # type: ignore[union-attr]
         dst = self._scratch_buffer.configure(
-            plan.dst_region.size,  # type: ignore[union-attr]
+            dst_size,
             edit_layer.image.format,
             dtype=edit_layer.image.dtype,
         )
@@ -692,12 +699,12 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             return edit_image.crop() if has_active_post_processing(layer) else edit_image
 
         # 2. Fast-Path: Se o resultado cobre 100% da área de destino, desvincula do scratch buffer via crop
-        if dst_region.to_int().size == plan.dst_region.to_int().size:  # type: ignore[union-attr]
+        if dst_region.to_int().size == dst_size:
             return edit_image.crop()
 
         # 3. Patch com distorção ou parcial: Mescla o resultado já obtido dentro de layer_image
         layer_image = layer.background(
-            plan.dst_region.size,  # type: ignore[union-attr]
+            dst_size,
             layer.format,
             dtype=edit_layer.image.dtype,
         )
@@ -718,7 +725,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             else np.dtype(np.uint8)
         )
         layer_image = layer.background(
-            plan.dst_region.size,  # type: ignore[union-attr]
+            plan.dst_region.to_int().size,  # type: ignore[union-attr]
             layer.format,
             dtype=target_dtype,
         )
@@ -757,7 +764,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             )
             if image is None:
                 image = layer.background(
-                    dst_region.size,
+                    dst_region.to_int().size,
                     layer.format,
                     dtype=visible_edits[0].image.dtype,
                 )
@@ -856,7 +863,9 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         surf_size = surf_region.to_int().size.to_int()
         patch_size = effective_region.to_int().size.to_int()
         if dst.size == surf_size:
-            local_region = surf_region.overlap_with(effective_region)
+            local_region = surf_region.to_int().overlap_with(
+                effective_region.to_int()
+            )
             return dst.view(local_region)
         if dst.size == patch_size:
             return dst
@@ -881,7 +890,12 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         if not surf_region.overlaps(view_region):
             return None
 
-        effective_region = surf_region & view_region
+        effective_region = clip_to_discrete_grid(
+            surf_region & view_region, surf_region
+        )
+        if effective_region is None:
+            return None
+
         target_dst = (
             self._resolve_patch_target(dst, surf_region, effective_region)
             if dst is not None
@@ -890,7 +904,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         return self._compose(
             container,
             surface,
-            effective_region.size,
+            effective_region.to_int().size,
             format,
             interp,
             cache,

@@ -33,7 +33,12 @@ class ScratchBuffer(threading.local, AbstractScratchBuffer):
         dtype: Any = np.uint8,
     ) -> ScratchBuffer:
         """Configura as dimensões mínimas e o formato desejado para o próximo acesso."""
-        self._size = (int(round(size[0])), int(round(size[1])))
+        w_raw, h_raw = float(size[0]), float(size[1])
+        if w_raw <= 0.0 or h_raw <= 0.0:
+            raise ValueError(
+                f"ScratchBuffer dimensions must be greater than zero, got {size}."
+            )
+        self._size = (max(1, int(round(w_raw))), max(1, int(round(h_raw))))
         self._format = fmt
         self._dtype = np.dtype(dtype)
         self._used = False

@@ -50,6 +50,18 @@ def calculate_mask_rect(mask: Mask | None, matrix: np.ndarray) -> Region | None:
     return None
 
 
+def clip_to_discrete_grid(region: Region, container: Region) -> Region | None:
+    """Ensure region occupies at least one discrete pixel inside container.to_int()."""
+    region_grid = region.to_int()
+    container_grid = container.to_int()
+    if not container_grid.overlaps(region_grid):
+        return None
+    clipped_grid = container_grid & region_grid
+    if clipped_grid == region_grid:
+        return region
+    return clipped_grid
+
+
 def expand_bounds(
     bounds: Region, base: AbstractBaseLayer, matrix: np.ndarray | None = None
 ) -> Region:
@@ -167,11 +179,10 @@ class BaseFrame(ABC):
         final_region: Region,
         view_region: Region | None,
     ) -> Region | None:
-
         if view_region is None:
             return None
         if view_region.overlaps(final_region):
-            return view_region & final_region
+            return clip_to_discrete_grid(view_region & final_region, view_region)
         return None
 
     def _source_region(self, bounds: Region, dst_region: None | Region) -> None | Region:
@@ -266,10 +277,20 @@ class BaseFrame(ABC):
             self._view_region if self._view_region is not None else self.surface_region
         )
 
-        if buffer_region.overlaps(self._dst_region):
-            return buffer_region.overlap_with(self._dst_region)
+        if not buffer_region.overlaps(self._dst_region):
+            return None
 
-        return None
+        local = buffer_region.overlap_with(self._dst_region)
+        local_grid = local.to_int()
+        buffer_grid = buffer_region.to_int()
+        buffer_bounds = Region.from_size(*buffer_grid.size)
+        if buffer_bounds.overlaps(local_grid) and (buffer_bounds & local_grid) == local_grid:
+            return local
+
+        dst_grid = self._dst_region.to_int()
+        if not buffer_grid.overlaps(dst_grid):
+            return None
+        return buffer_grid.overlap_with(dst_grid)
 
     @property
     def src_region(self) -> None | Region:
