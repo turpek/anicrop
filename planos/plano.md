@@ -43,6 +43,7 @@ Este documento centraliza todos os objetivos arquiteturais, otimizações e o pr
 - [x] ~~36. Container de Efeitos (`EffectStack`), Limpeza da `BaseLayer` e Reatividade Completa no Histórico (`ProxyEffectStack` e `ProxyEffect`).~~
 - [x] ~~37. Abstração Genérica de Pilhas Nomeadas (`NamedStack[T]`), Implementação do `EditStack`, Limpeza de `Layer` e Reatividade Completa no Histórico (`ProxyEditStack` e `ProxyEdit`).~~
 - [x] 38. Simplificação e Desacoplamento do Sistema de Histórico Reativo via Contrato Declarativo (`history_spec`), Comandos Genéricos, Políticas Configuráveis por Escopo (`with`) e Proxies Dinâmicos.
+- [ ] 39. Limpeza Técnica, Performance, Refatoração Estrutural e Padronização de Testes (Backlog 🟡 da Revisão).
 
 ---
 
@@ -1096,6 +1097,39 @@ class Composer(ABC):
 * **Mecânica exata de `Policy.CHAIN` no `Composer`:** validar como o `merge_key` por instância de `ProxyComposer` interage com `with history.atomic():` e com referências salvas em variável (`t = layer.transform; t.rotate(10); ...; t.scale(2, 2)`).
 * **Separação `BaseLayer` × `Layer`:** confirmar a granularidade dos comandos em `BaseLayer` (`GeometryCommand` para `region`/`frame`/`x`/`y`, `FieldSnapshotCommand("_mask")` para `set_mask`/`remove_mask`, `FieldSnapshotCommand("_transform")` para `transform_clear`/`set_transform`) vs `Layer` (`add_edit`).
 * **Limites de Memória do Histórico:** definir se aproveitamos esta refatoração para introduzir teto opcional (`max_steps` / `max_bytes`) em `GlobalHistory` e decidir o destino do `NdarrayToken` (`persistence/token.py`).
+
+---
+
+## 🧹 39. Limpeza Técnica, Performance, Refatoração Estrutural e Testes (Backlog 🟡)
+
+Backlog consolidado dos itens 🟡 levantados em `scratch/relatorio_semana.md` após o fechamento de todos os lotes 🔴 e 🟠.
+
+### 1. Remoção de Código Morto
+- [ ] Remover resíduos do cache antigo em `src/anicrop/layer.py` (`_resolve_render`, `_commit_render_state`, `_render_flags`, `_warp_mode`) e `RenderFlags` em `src/anicrop/enums.py` (se sem chamadores).
+- [ ] Remover `if TYPE_CHECKING: pass` em `src/anicrop/text_layer.py`, parâmetro `eps` sem uso em `src/anicrop/transform.py` e parâmetro `scale_factor` morto em `render_viewport_edit` (`src/anicrop/render.py`).
+- [ ] Adicionar `src/anicrop/persistence/__init__.py`.
+
+### 2. Otimizações de Performance e Memória
+- [ ] **`PaintSession` (`src/anicrop/paint.py`):** substituir recálculo completo de `np.nonzero` no `painted_rect` por bbox incremental em cada `move()` ($O(n^2) \to O(n)$) e evitar cópia da máscara inteira no preview (`raw_mask.image[...].copy()`), salvando apenas o recorte pintado.
+- [ ] **`_blend_separable` NumPy fallback (`src/anicrop/blend.py`):** processar em faixas de linhas (tiles/strips) para evitar ~10 arrays temporários full-frame em imagens gigantes (`MMapBuffer`).
+- [ ] **`CurvesEffect` (`src/anicrop/adjustment.py`):** cachear a LUT PCHIP de 4096 entradas via `lru_cache` por tupla de pontos (e avaliar `np.interp` direto em `uint16`/`float32`).
+- [ ] **`LayerCache` (`src/anicrop/cache.py`):** avaliar política LRU / limite de bytes (`max_bytes`) e suporte a context manager (`__enter__`/`__exit__`).
+- [ ] **`ScratchBuffer` (`src/anicrop/scratch.py`):** evitar multiplicar ambas as dimensões por `1.5×` quando apenas formato/dtype muda ou a nova dimensão é muito menor; validar `w, h > 0` em `configure()`.
+- [ ] **`MMapBuffer` (`src/anicrop/buffer.py`):** revisar heurística de `sys.getrefcount` em `close()` e evitar materialização completa em RAM no `get_lod()` antes de checar `threshold_pixels`.
+
+### 3. Refatoração e Redução de Duplicação
+- [ ] Extrair `_ProceduralRenderEdit` compartilhado por `_TextRenderEdit` e `_ShapeRenderEdit`.
+- [ ] Extrair `_ProceduralLayoutStrategy` compartilhado por `TextLayoutStrategy` e `ShapeLayoutStrategy`, e `AutoSizeGeometry` para `TextGeometry`/`ShapeGeometry`.
+- [ ] Extrair `_ShadowBase` para compartilhar props/padding/apply entre `DropShadowEffect` e `OuterGlowEffect` (`src/anicrop/style.py`).
+- [ ] Extrair `_ColorAdjustment(Effect)` para eliminar boilerplate nos 9 efeitos de `src/anicrop/adjustment.py` e centralizar constante/helper de luma Rec.601 em `src/anicrop/color.py`.
+- [ ] Centralizar helpers de clonagem de máscara e efeitos (`_clone_mask` / `_clone_effects`) compartilhados por `composition.py`, `text_layer.py` e `shape_layer.py`.
+- [ ] Encapsular acesso a privados em `PaintSession` (criar `BrushStroke.take_alpha_patch()` / `finish_alpha()`).
+
+### 4. Padronização de Testes (§6.1 do `GEMINI.md`) e Estilo
+- [ ] Dividir testes "guarda-chuva" (múltiplos cenários por função) em `tests/test_adjustment.py`, `tests/test_paint_session.py`, `tests/test_text_path.py` e `tests/test_shape.py`.
+- [ ] Adicionar `ids=` nos `@pytest.mark.parametrize` restantes em `tests/test_command.py` e `tests/test_mmap_buffer.py`.
+- [ ] Proteger `RENDERER_NAMES` em `tests/test_text.py` e `tests/test_text_path.py` com `pytest.mark.skipif(not is_vips_available(), ...)` para ambientes sem `libvips`.
+- [ ] Padronizar docstrings e mensagens de erro dos módulos novos para inglês conforme diretriz global do projeto.
 
 
 
