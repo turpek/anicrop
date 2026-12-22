@@ -87,12 +87,33 @@ def _snapshot_mask(
     return (ref(mask), mask.cache_state())
 
 
+def _resolve_layer_bounds_on_surface(
+    layer: AbstractLeafLayer, surface: SurfaceProtocol | None
+) -> tuple[Region, np.ndarray]:
+    """Resolve expanded layer bounds and active matrix in surface coordinates."""
+    if (
+        surface is not None
+        and hasattr(surface, "roi_matrix")
+        and hasattr(surface, "fit_matrix")
+    ):
+        vp: Any = surface
+        m_total = vp.roi_matrix @ vp.fit_matrix() @ layer.matrix
+        bounds = expand_bounds(
+            rect_to_region(calculate_new_rect(m_total, layer.region.size)),
+            layer,
+            m_total,
+        )
+        return bounds, m_total
+    bounds = expand_bounds(layer.global_region, layer, layer.matrix)
+    return bounds, layer.matrix
+
+
 def _compute_surface_key(
     layer: AbstractLeafLayer, surface: SurfaceProtocol | None
 ) -> tuple[tuple[float, float, float, float], Region | None]:
     """Extrai escala da câmera (Viewport) e região relativa de recorte (offset + tamanho) na superfície."""
     if surface is None:
-        bounds = expand_bounds(layer.global_region, layer, layer.matrix)
+        bounds, _ = _resolve_layer_bounds_on_surface(layer, None)
         return (1.0, 1.0, 1.0, 1.0), Region.from_size(*bounds.size)
 
     mask = layer.mask
@@ -106,13 +127,7 @@ def _compute_surface_key(
             float(vp._fit.sx),
             float(vp._fit.sy),
         )
-        m_view = vp.roi_matrix @ vp.fit_matrix()
-        m_total = m_view @ layer.matrix
-        bounds = expand_bounds(
-            rect_to_region(calculate_new_rect(m_total, layer.region.size)),
-            layer,
-            m_total,
-        )
+        bounds, m_total = _resolve_layer_bounds_on_surface(layer, surface)
         effective_view: Region | None = Region.from_size(*vp.size)
         if has_clip_mask and mask is not None and effective_view is not None:
             proj = expand_bounds(mask.projected_region(m_total), layer, m_total)
@@ -134,7 +149,7 @@ def _compute_surface_key(
         effective_view = (
             effective_view & proj if effective_view.overlaps(proj) else None
         )
-    layer_region = expand_bounds(layer.global_region, layer, layer.matrix)
+    layer_region, _ = _resolve_layer_bounds_on_surface(layer, surface)
     clip_rel = (
         layer_region.overlap_with(effective_view)
         if effective_view is not None and layer_region.overlaps(effective_view)
@@ -731,7 +746,9 @@ class LayerCache(AbstractLayerCache):
                 if raw not in self._states:
                     return target
                 if effective_region is not None:
-                    layer_bounds = expand_bounds(raw.global_region, raw)
+                    layer_bounds, _ = _resolve_layer_bounds_on_surface(
+                        raw, surface
+                    )
                     if not effective_region.overlaps(layer_bounds):
                         return target
                     if (layer_bounds & effective_region).size != layer_bounds.size:
