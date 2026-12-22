@@ -314,3 +314,53 @@ def test_large_shape_layer_viewport_preview_rasterizes_only_visible_roi():
     assert preview.size == (960, 640)
     np.testing.assert_array_equal(preview[320, 480], [220, 80, 60, 255])
     assert peak_bytes < 100 * 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    "width, height",
+    [
+        pytest.param(11, 7, id="odd_11x7"),
+        pytest.param(21, 9, id="odd_21x9"),
+    ],
+)
+def test_odd_ellipse_center_pixel_is_fully_opaque(width: int, height: int):
+    """Valida que elipses com dimensoes impares nao geram buraco semitransparente no centro."""
+    img = EditShape.ellipse(width, height, fill=(255, 255, 255, 255)).render()
+    cy, cx = height // 2, width // 2
+
+    np.testing.assert_array_equal(img[cy, cx], [255, 255, 255, 255])
+
+
+@pytest.mark.parametrize(
+    "kind, points",
+    [
+        pytest.param(ShapeKind.POLYGON, None, id="polygon_none"),
+        pytest.param(ShapeKind.POLYGON, [(0.0, 0.0), (10.0, 10.0)], id="polygon_2pts"),
+        pytest.param(ShapeKind.STAR, None, id="star_none"),
+    ],
+)
+def test_polygon_and_star_require_at_least_three_points(
+    kind: ShapeKind, points: list[tuple[float, float]] | None
+):
+    """Valida que EditShape para POLYGON e STAR exige pelo menos 3 pontos."""
+    with pytest.raises(ValueError, match="at least 3 points"):
+        EditShape(kind, 50, 50, points=points)
+
+
+def test_star_clamps_inner_radius_within_outer_radius():
+    """Valida que EditShape.star limita inner_radius para nao transbordar a bounding box."""
+    star = EditShape.star(outer_radius=20.0, inner_radius=50.0, points=5)
+
+    assert all(0.0 <= x <= star.width and 0.0 <= y <= star.height for x, y in star.points)
+    assert star.render().size == (40, 40)
+
+
+def test_shape_render_edit_initializes_base_edit_layer_and_readonly_identity():
+    """Valida que _ShapeRenderEdit inicializa EditLayer via super() e protege matriz identidade."""
+    layer = ShapeLayer(EditShape.rect(40, 30))
+    edit = layer.edits[0]
+
+    assert hasattr(edit, "_matrix")
+    assert hasattr(edit, "_region")
+    assert hasattr(edit, "_lod_cache")
+    assert edit.local_matrix.flags.writeable is False

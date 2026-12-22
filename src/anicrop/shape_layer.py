@@ -27,6 +27,7 @@ from anicrop.transform import mat_scale, mat_translation
 from anicrop.type import Id
 
 _IDENTITY_3X3 = np.identity(3, dtype=np.float64)
+_IDENTITY_3X3.setflags(write=False)
 
 
 def _clone_mask_for_raster(mask: Mask) -> Mask:
@@ -56,9 +57,14 @@ class _ShapeRenderEdit(EditLayer):
 
     def __init__(self, layer: ShapeLayer, max_cache_entries: int = 8) -> None:
         self._layer = layer
-        self.blend_mode = BlendMode.NORMAL
-        self.name = "Shape"
-        self._visible = True
+        super().__init__(
+            image=None,  # type: ignore[arg-type]
+            region=Region.from_size(1, 1),
+            matrix=_IDENTITY_3X3,
+            blend_mode=BlendMode.NORMAL,
+            name="Shape",
+            visible=True,
+        )
         self._raster_cache: OrderedDict[tuple[Any, ...], Image] = OrderedDict()
         self._raster_lock = threading.Lock()
         self._max_cache_entries = max_cache_entries
