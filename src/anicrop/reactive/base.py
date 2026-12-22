@@ -197,7 +197,10 @@ class HistoryProxy(Generic[TargetT]):
         )
 
     def __getitem__(self, item: Any) -> Any:
-        return object.__getattribute__(self, "_target")[item]
+        target = object.__getattribute__(self, "_target")
+        history = object.__getattribute__(self, "_history")
+        registry = object.__getattribute__(self, "_registry")
+        return wrap_domain_result(target[unwrap_target(item)], history, registry)
 
     def __setitem__(self, item: Any, value: Any) -> None:
         target = object.__getattribute__(self, "_target")

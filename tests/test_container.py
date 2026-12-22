@@ -732,3 +732,10 @@ def test_container_reverse_empty_and_single(container_cls):
     container.append(l0)
     container.reverse(recursive=True)
     assert container._children == [l0]
+
+
+def test_group_layer_default_name_is_group_layer():
+    """Ensure GroupLayer uses 'GroupLayer' as its default name."""
+    group = GroupLayer()
+
+    assert group.name == "GroupLayer"

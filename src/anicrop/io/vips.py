@@ -166,6 +166,13 @@ def _vips_convert_to_requested_format(
         )
         return gray.bandjoin(alpha)
 
+    elif target_format == ImageFormat.CMYK:
+        if vips_img.interpretation != "cmyk":
+            vips_img = vips_img.colourspace("cmyk")
+        if vips_img.bands > 4:
+            return vips_img.extract_band(0, n=4)
+        return vips_img
+
     return vips_img
 
 
@@ -208,7 +215,12 @@ def _vips_save_file(
 
     if ext in (".jpg", ".jpeg"):
         if format in (ImageFormat.RGBA, ImageFormat.GRAY_ALPHA) or vips_img.hasalpha():
-            vips_img = vips_img.flatten(background=list(options.bg_color[:3]))
+            bg = (
+                [options.bg_color[0]]
+                if vips_img.bands <= 2 or format == ImageFormat.GRAY_ALPHA
+                else list(options.bg_color[:3])
+            )
+            vips_img = vips_img.flatten(background=bg)
         vips_img.jpegsave(path_str, Q=options.quality, strip=options.strip_metadata)
     elif ext == ".png":
         png_kwargs: dict[str, Any] = {
@@ -340,11 +352,10 @@ class PyvipsBackend(AbstractImageIO):
         roi: Region | None = None,
     ) -> tuple[Any, ImageFormat]:
         """Abre imagens de altíssima resolução (>=8192px) via streaming sob demanda em C."""
-        resolved_fmt = format or ImageFormat.RGBA
         stream_buf = VipsStreamingBuffer(
-            file_path, target_format=resolved_fmt, shrink=shrink, roi=roi
+            file_path, target_format=format, shrink=shrink, roi=roi
         )
-        return stream_buf, resolved_fmt
+        return stream_buf, stream_buf._target_format
 
 
 class VipsStreamingBuffer(AbstractImageBuffer):
@@ -353,15 +364,19 @@ class VipsStreamingBuffer(AbstractImageBuffer):
     def __init__(
         self,
         file_path: str | Path,
-        target_format: ImageFormat = ImageFormat.RGBA,
+        target_format: ImageFormat | None = ImageFormat.RGBA,
         shrink: int = 1,
         roi: Region | None = None,
     ) -> None:
         if pyvips is None:
             raise RuntimeError("pyvips não está disponível no sistema.")
 
+        if not Path(file_path).exists():
+            raise FileNotFoundError(
+                f"Não foi possível carregar a imagem em: {file_path}"
+            )
+
         self._path: str | None = str(file_path)
-        self._target_format = target_format
         if shrink > 1:
             try:
                 self._vimg = pyvips.Image.new_from_file(
@@ -375,7 +390,11 @@ class VipsStreamingBuffer(AbstractImageBuffer):
             self._vimg = pyvips.Image.new_from_file(self._path, access="random")
 
         # Converte espaço de cor e bandas (incluindo CMYK, GRAY e GRAY_ALPHA) de forma lazy em C
-        self._vimg = _vips_convert_to_requested_format(self._vimg, target_format)
+        if target_format is None:
+            self._vimg, self._target_format = _vips_auto_detect_format(self._vimg)
+        else:
+            self._vimg = _vips_convert_to_requested_format(self._vimg, target_format)
+            self._target_format = target_format
 
         if roi is not None:
             x1, y1 = roi.top_left.to_int()

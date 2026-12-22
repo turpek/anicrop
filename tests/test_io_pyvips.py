@@ -413,3 +413,57 @@ def test_vips_streaming_buffer_handles_step_negative_slices_and_empty_scalar_cha
     np.testing.assert_array_equal(sb[1:6:2, 2:9:3, 0], arr[1:6:2, 2:9:3, 0])
     assert sb[2:2, 0:5, 0].shape == (0, 5)
     assert sb[2:2, 0:5].shape == (0, 5, 4)
+
+
+def test_vips_write_gray_alpha_to_jpeg_flattens_with_single_band_background(temp_dir: Path):
+    """Ensure saving GRAY_ALPHA to JPEG flattens using a 1-band background without error."""
+    out_path = temp_dir / "ga_flat.jpg"
+    ga = np.zeros((16, 16, 2), dtype=np.uint8)
+    ga[..., 0] = 50
+    ga[..., 1] = 0
+
+    backend = PyvipsBackend()
+    backend.write(out_path, ga, ImageFormat.GRAY_ALPHA, SaveOptions(bg_color=(200, 10, 10)))
+    reloaded, resolved_fmt, _ = backend.read(out_path, format=None)
+
+    assert resolved_fmt == ImageFormat.GRAY
+    assert int(reloaded[8, 8, 0]) == pytest.approx(200, abs=5)
+
+
+def test_vips_convert_to_requested_format_cmyk_produces_four_bands():
+    """Ensure requesting ImageFormat.CMYK converts sRGB input to 4-band CMYK."""
+    rgb = np.full((8, 8, 3), [255, 0, 0], dtype=np.uint8)
+    vimg = _numpy_to_vips(rgb, ImageFormat.RGB)
+    cmyk_vimg = _vips_convert_to_requested_format(vimg, ImageFormat.CMYK)
+    arr = _vips_to_numpy(cmyk_vimg)
+
+    assert cmyk_vimg.interpretation == "cmyk"
+    assert arr.shape == (8, 8, 4)
+
+
+def test_vips_streaming_buffer_missing_file_raises_file_not_found(temp_dir: Path):
+    """Ensure VipsStreamingBuffer raises FileNotFoundError when the source file does not exist."""
+    with pytest.raises(FileNotFoundError):
+        VipsStreamingBuffer(temp_dir / "missing_image.png")
+
+
+@pytest.mark.parametrize(
+    ("src_fmt", "shape"),
+    [
+        pytest.param(ImageFormat.GRAY, (16, 20, 1), id="gray"),
+        pytest.param(ImageFormat.RGB, (16, 20, 3), id="rgb"),
+        pytest.param(ImageFormat.RGBA, (16, 20, 4), id="rgba"),
+    ],
+)
+def test_vips_read_large_auto_detects_format_when_none(
+    temp_dir: Path, src_fmt: ImageFormat, shape: tuple[int, int, int]
+):
+    """Ensure PyvipsBackend.read_large(format=None) auto-detects GRAY, RGB, and RGBA."""
+    img_path = temp_dir / f"large_{src_fmt.name}.png"
+    backend = PyvipsBackend()
+    backend.write(img_path, np.full(shape, 100, dtype=np.uint8), format=src_fmt)
+
+    buf, resolved_fmt = backend.read_large(img_path, format=None)
+
+    assert resolved_fmt == src_fmt
+    assert buf.shape == shape

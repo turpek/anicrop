@@ -115,7 +115,7 @@ class BoundEffect(Effect):
         """Retorna o padding do efeito interno se visível."""
         if not self.visible:
             return (0, 0, 0, 0)
-        effective_matrix = (matrix @ self.matrix) if matrix is not None else None
+        effective_matrix = (matrix @ self.matrix) if matrix is not None else self.matrix
         return _call_effect_padding(self.effect, effective_matrix)
 
     def apply(self, image: Image, matrix: np.ndarray) -> Image:

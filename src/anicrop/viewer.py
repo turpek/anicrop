@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from anicrop.document import Document
+from anicrop.enums import ImageFormat
 from anicrop.viewport import Viewport
 
 
@@ -13,13 +14,22 @@ class Viewer:
     o conteúdo de um Documento através de uma Viewport.
     """
 
+    _active_windows: set[str] = set()
+
     def __init__(self, doc: Document, viewport: Viewport):
         self.doc = doc
         self.viewport = viewport
         self.viewport.set_canvas(self.doc.canvas)
+        self._closed = False
 
-        # O título da janela usa o nome do documento
-        self.window_name = f"Anicrop: {self.doc.name}"
+        base_name = f"Anicrop: {self.doc.name}"
+        window_name = base_name
+        suffix = 2
+        while window_name in Viewer._active_windows:
+            window_name = f"{base_name} ({suffix})"
+            suffix += 1
+        self.window_name = window_name
+        Viewer._active_windows.add(self.window_name)
 
         # Trava a janela para não ser redimensionada pelo usuário
         cv2.namedWindow(self.window_name, cv2.WINDOW_AUTOSIZE)
@@ -46,6 +56,11 @@ class Viewer:
             cv2.imshow(self.window_name, frame_display)
             return
 
+        if img.format == ImageFormat.GRAY_ALPHA:
+            img = img.to_format(ImageFormat.BGRA)
+        if img.dtype != np.uint8:
+            img = img.to_dtype(np.uint8)
+
         cv2.imshow(self.window_name, img.bgr())
 
     def wait(self, delay: int = 0) -> int:
@@ -56,12 +71,19 @@ class Viewer:
         return cv2.waitKey(delay) & 0xFF
 
     def close(self) -> None:
-        """Destrói a janela de visualização."""
-        cv2.destroyWindow(self.window_name)
+        """Destrói a janela de visualização de forma idempotente."""
+        if self._closed:
+            return
+        self._closed = True
+        Viewer._active_windows.discard(self.window_name)
+        try:
+            cv2.destroyWindow(self.window_name)
+        except cv2.error:
+            pass
 
     def __del__(self) -> None:
         """Garante que a janela seja destruída quando o objeto for coletado pelo Garbage Collector."""
         try:
-            cv2.destroyWindow(self.window_name)
+            self.close()
         except Exception:
             pass

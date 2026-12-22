@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import cv2
 import numpy as np
+import pytest
 
 from anicrop import Document, Image, ImageFormat, Viewer, Viewport
 
@@ -75,3 +77,53 @@ def test_viewer_fit_canvas_wait_and_close(mocker):
     assert key == ord("q")
     wait_key.assert_called_once_with(10)
     destroy_window.assert_called_with("Anicrop: ControlsDoc")
+
+
+def test_viewer_assigns_unique_window_names_and_closes_idempotently(mocker):
+    """Ensure concurrent Viewers get unique names and close() is idempotent across cv2.error."""
+    mocker.patch("anicrop.viewer.cv2.namedWindow")
+    destroy_window = mocker.patch(
+        "anicrop.viewer.cv2.destroyWindow",
+        side_effect=[None, cv2.error("already closed")],
+    )
+    doc = Document("SameName", 40, 30)
+    v1 = Viewer(doc, Viewport((40, 30), canvas=doc.canvas))
+    v2 = Viewer(doc, Viewport((40, 30), canvas=doc.canvas))
+
+    assert v1.window_name == "Anicrop: SameName"
+    assert v2.window_name == "Anicrop: SameName (2)"
+
+    v1.close()
+    v1.close()
+    v2.close()
+
+    assert destroy_window.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("fmt", "dtype", "fill"),
+    [
+        pytest.param(ImageFormat.RGBA, np.uint16, [65535, 0, 0, 65535], id="rgba_u16"),
+        pytest.param(ImageFormat.RGBA, np.float32, [1.0, 0.0, 0.0, 1.0], id="rgba_f32"),
+        pytest.param(ImageFormat.GRAY_ALPHA, np.uint8, [120, 255], id="gray_alpha_u8"),
+    ],
+)
+def test_viewer_show_normalizes_high_bitdepth_and_gray_alpha(
+    mocker, fmt: ImageFormat, dtype: type, fill: list[int | float]
+):
+    """Ensure Viewer.show normalizes uint16, float32, and GRAY_ALPHA previews to uint8 BGRA."""
+    mocker.patch("anicrop.viewer.cv2.namedWindow")
+    mocker.patch("anicrop.viewer.cv2.destroyWindow")
+    imshow = mocker.patch("anicrop.viewer.cv2.imshow")
+    doc = Document("NormDoc", 20, 16)
+    vp = Viewport((20, 16), canvas=doc.canvas)
+    arr = np.full((16, 20, fmt.channels), fill, dtype=dtype)
+    mocker.patch.object(doc, "preview", return_value=Image(arr, fmt))
+
+    viewer = Viewer(doc, vp)
+    viewer.show()
+    viewer.close()
+
+    _, frame = imshow.call_args.args
+    assert frame.dtype == np.uint8
+    assert frame.shape == (16, 20, 4)
