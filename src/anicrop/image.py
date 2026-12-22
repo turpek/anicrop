@@ -62,6 +62,51 @@ def _normalize_fill_color(
     return tuple(color) + (alpha_default,) * (channels - len(color))
 
 
+_PACKED_FILL_DTYPES: dict[int, type[np.unsignedinteger[Any]]] = {
+    2: np.uint16,
+    4: np.uint32,
+    8: np.uint64,
+}
+
+
+def _fill_array(
+    arr: np.ndarray,
+    norm_color: int | float | tuple[int | float, ...],
+) -> None:
+    """Fill a 2D/3D image array in-place using packed word writes when aligned."""
+    if not isinstance(norm_color, tuple):
+        arr.fill(norm_color)
+        return
+
+    channels = len(norm_color)
+    if channels == 1 or all(c == norm_color[0] for c in norm_color):
+        arr.fill(norm_color[0])
+        return
+
+    itemsize = arr.itemsize
+    pixel_bytes = channels * itemsize
+    packed_dtype = _PACKED_FILL_DTYPES.get(pixel_bytes)
+    if (
+        packed_dtype is not None
+        and arr.ndim == 3
+        and arr.shape[2] == channels
+        and arr.strides[2] == itemsize
+        and arr.strides[1] == pixel_bytes
+        and arr.strides[0] % pixel_bytes == 0
+        and arr.ctypes.data % pixel_bytes == 0
+    ):
+        packed = np.asarray(norm_color, dtype=arr.dtype).view(packed_dtype)[0]
+        arr.view(packed_dtype).fill(packed)
+        return
+
+    if arr.ndim == 3 and arr.shape[2] == channels and arr.dtype == np.uint8:
+        for ch, val in enumerate(norm_color):
+            arr[..., ch] = val
+        return
+
+    arr[...] = norm_color
+
+
 class Image:
     """A wrapper around an AbstractImageBuffer to provide an image-centric API.
 
@@ -350,20 +395,24 @@ class Image:
         if threshold is not None and width * height > threshold:
             mmap_buf = MMapBuffer.create_empty(shape, dtype=resolved_dtype)
             if not is_zero_color:
-                mmap_buf[...] = norm_color
+                _fill_array(mmap_buf[...], norm_color)
                 mmap_buf.flush()
             return cls(mmap_buf, fmt)
 
         if is_zero_color:
             buffer = np.zeros(shape, dtype=resolved_dtype)
         else:
-            buffer = np.full(shape, norm_color, dtype=resolved_dtype)
+            buffer = np.empty(shape, dtype=resolved_dtype)
+            _fill_array(buffer, norm_color)
         return cls(buffer, fmt)
 
     def fill(self, color: int | float | Sequence[int | float] = 0) -> Image:
         """Fill the image pixels in-place with color, normalizing channels and alpha."""
         norm_color = _normalize_fill_color(color, self._channels, self.dtype)
-        self[...] = norm_color
+        if isinstance(self._data, (ArrayBuffer, MMapBuffer)):
+            _fill_array(self[...], norm_color)
+        else:
+            self[...] = norm_color
         return self
 
     def resize(self, target_size: tuple[int | float, int | float]) -> Image:
