@@ -389,14 +389,28 @@ class MacroCommand(Command):
 # ============================================================================
 
 
+def _restore_transform(item: Any, saved: Any) -> None:
+    """Restores a saved Composer snapshot in-place when compatible."""
+    if saved is None:
+        return
+    current = getattr(item, "_transform", None)
+    if type(current) is type(saved):
+        current.copy_from(saved)
+    else:
+        item._transform = saved.copy()
+
+
 class ContainerSnapshot:
-    """Snapshot relacional de um contêiner (preserva _children, parent e _parent_inverse)."""
+    """Snapshot relacional de um contêiner (preserva _children, parent, _parent_inverse e _transform)."""
 
     def __init__(self, item: Any):
         self._parent_inverse = np.copy(item._parent_inverse)
         self._children = list(item._children)
         self._parent_children = list(item.parent._children)
         self._parent = item.parent
+        self._transform = (
+            item._transform.copy() if hasattr(item, "_transform") else None
+        )
         self._item = item
 
     def restore(self) -> None:
@@ -404,25 +418,38 @@ class ContainerSnapshot:
         self._item._children = list(self._children)
         self._item.parent = self._parent
         self._parent._children = list(self._parent_children)
+        _restore_transform(self._item, self._transform)
 
     def has_change(self, other: ContainerSnapshot) -> bool:
-        return self._children != other._children
+        return self._children != other._children or (
+            self._transform is not None
+            and other._transform is not None
+            and self._transform != other._transform
+        )
 
 
 class NodeContainerSnapshot:
-    """Snapshot relacional de um nó folha (preserva parent e _parent_inverse)."""
+    """Snapshot relacional de um nó folha (preserva parent, _parent_inverse e _transform)."""
 
     def __init__(self, item: Any):
         self._parent_inverse = np.copy(item._parent_inverse)
         self._parent = item.parent
+        self._transform = (
+            item._transform.copy() if hasattr(item, "_transform") else None
+        )
         self._item = item
 
     def restore(self) -> None:
         self._item._parent_inverse = np.copy(self._parent_inverse)
         self._item.parent = self._parent
+        _restore_transform(self._item, self._transform)
 
     def has_change(self, other: NodeContainerSnapshot) -> bool:
-        return self._parent is not other._parent
+        return self._parent is not other._parent or (
+            self._transform is not None
+            and other._transform is not None
+            and self._transform != other._transform
+        )
 
 
 class NullContainerSnapshot:

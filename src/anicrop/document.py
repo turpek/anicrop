@@ -408,7 +408,9 @@ class Document:
                 f"Invalid key type {type(key).__name__}. Expected int or str."
             )
 
-    def remove(self, layer_or_name: BaseLayer | str) -> None:
+    def remove(
+        self, layer_or_name: BaseLayer | str, keep_global: bool = True
+    ) -> None:
         """
         Remove uma camada da pilha (aceita a instância da camada ou seu nome).
         """
@@ -421,11 +423,11 @@ class Document:
             layer = layer_or_name
 
         if layer in self.stack:
-            self.stack.remove(layer)
+            self.stack.remove(layer, keep_global=keep_global)
             return
 
         if layer.parent is not _NULL_CONTAINER:
-            layer.parent.remove(layer)
+            layer.parent.remove(layer, keep_global=keep_global)
         else:
             raise ValueError(f"Layer {layer} not found in document hierarchy.")
 

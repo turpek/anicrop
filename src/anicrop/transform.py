@@ -471,6 +471,7 @@ class Composer(ABC):
                 "translate",
                 "add_transform",
                 "copy_from",
+                "pre_multiply",
             )
         }
 
@@ -552,6 +553,23 @@ class Composer(ABC):
         ref_size = reference_size or self.size
         self._distortion = transf._get_distortion(ref_size) @ self._distortion
         self._translation = transf._get_translate(ref_size) @ self._translation
+        return self
+
+    def pre_multiply(self, matrix: np.ndarray) -> Self:
+        """Left-multiplies the current transformation by a 3x3 matrix."""
+        mat = np.asarray(matrix, dtype=np.float64)
+        eye = np.identity(3, dtype=np.float64)
+        if np.allclose(mat, eye, atol=1e-12):
+            return self
+        if not has_distortion(mat):
+            self._translation = mat @ self._translation
+            if np.allclose(self._translation, eye, atol=1e-12):
+                self._translation = eye
+        else:
+            self._distortion = mat @ self._translation @ self._distortion
+            if np.allclose(self._distortion, eye, atol=1e-12):
+                self._distortion = eye
+            self._translation = eye
         return self
 
 

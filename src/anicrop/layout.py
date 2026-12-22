@@ -155,7 +155,7 @@ def _resolve_target_content_region(
 ) -> Region:
     """Calcula a região da moldura da camada no espaço do pai compensando o drift de rotação."""
     parent_roi_rect = calculate_region_rect(
-        mat_inverse(target.parent.matrix),
+        mat_inverse(target.parent.matrix @ target._parent_inverse),
         global_roi,
     )
     (drift_x, drift_y, *_) = calculate_new_rect(target.transform.matrix, ref_size)
@@ -197,7 +197,7 @@ class LayerLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -220,7 +220,7 @@ class LayerLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -290,7 +290,7 @@ class TextLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -313,7 +313,7 @@ class TextLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -385,7 +385,7 @@ class ShapeLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -408,7 +408,7 @@ class ShapeLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -479,7 +479,7 @@ class GroupLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )
@@ -502,7 +502,7 @@ class GroupLayoutStrategy(LayoutStrategy):
             return False
 
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )

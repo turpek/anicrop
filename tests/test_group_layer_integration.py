@@ -92,8 +92,15 @@ def test_layer_estresse_hierarquia_4_niveis_bisavo_avo_pai():
     # Bisavô Translação (100, 200) leva (40, 40) para (140, 240)
     np.testing.assert_allclose(mat_global(layer) @ pt_origem, [140, 240, 1], atol=1e-4)
 
-    # 4. Remove o Avô do Bisavô (desvincula o Bisavô e sua translação 100, 200)
+    # 4. Remove o Avô do Bisavô preservando a matriz global (padrão)
     bisavo.remove(avo)
+    np.testing.assert_allclose(mat_global(layer) @ pt_origem, [140, 240, 1], atol=1e-4)
 
-    # A matriz global do layer desfaz o efeito da translação do Bisavô, caindo de (140, 240) para (40, 40)
+    # 5. Reanexa sem colapsar e remove com keep_global=False para voltar às coords locais
+    avo.transform_clear()
+    avo.transform.rotate(90, 0.5, 0.5)
+    bisavo.append(avo, keep_global=False)
+    np.testing.assert_allclose(mat_global(layer) @ pt_origem, [140, 240, 1], atol=1e-4)
+
+    bisavo.remove(avo, keep_global=False)
     np.testing.assert_allclose(mat_global(layer) @ pt_origem, [40, 40, 1], atol=1e-4)

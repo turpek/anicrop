@@ -84,7 +84,7 @@ class BaseContentStrategy(ContentStrategy):
 
         new_global_region = self.target.global_region.align(ref_region, 0.0, 0.0)
         dx, dy = transform_vector(
-            mat_inverse(self.target.parent.matrix),
+            mat_inverse(self.target.parent.matrix @ self.target._parent_inverse),
             self.target.global_region,
             new_global_region,
         )

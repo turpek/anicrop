@@ -299,12 +299,12 @@ def test_canvas_render_scene_group_layer_scenarios(
     mocker.patch.object(BaseRenderer, "render_area", side_effect=fake_render_area)
 
     group = GroupLayer()
-    gx, gy = group_trans
-    group.transform.translate(gx, gy)
-
     cx, cy, cw, ch = child_rect
     child = make_layer(w=cw, h=ch, x=cx, y=cy)
     group.append(child)
+
+    gx, gy = group_trans
+    group.transform.translate(gx, gy)
 
     group.frame = FitGroupGeometry(group, Region.from_rect(*group_frame_rect))
 

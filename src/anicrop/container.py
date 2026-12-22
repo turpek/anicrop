@@ -26,6 +26,7 @@ from anicrop.transform import (
     Transform,
     mat_global,
     mat_inverse,
+    mat_position,
 )
 from anicrop.utils import freeze_geometry, walk_nodes
 
@@ -33,6 +34,14 @@ if TYPE_CHECKING:
     from anicrop.canvas import Canvas
     from anicrop.image import Image
     from anicrop.layer import Layer
+
+
+_IDENTITY_3X3 = np.identity(3, dtype=np.float64)
+
+
+def _is_identity_matrix(matrix: np.ndarray) -> bool:
+    """Returns True when a 3x3 matrix is numerically equal to the identity."""
+    return bool(np.allclose(matrix, _IDENTITY_3X3, atol=1e-12))
 
 
 @runtime_checkable
@@ -62,7 +71,7 @@ class NullContainer:
     def matrix(self) -> np.ndarray:
         return self.__matrix
 
-    def remove(self, item: BaseLayer) -> None:
+    def remove(self, item: BaseLayer, keep_global: bool = True) -> None:
         pass
 
 
@@ -125,13 +134,13 @@ class Container(NullContainer, AbstractContainer):
     def __delitem__(self, index: int) -> None:
         self.pop(index)
 
-    def clear(self) -> None:
+    def clear(self, keep_global: bool = True) -> None:
         while self._children:
-            self.remove(self._children[-1])
+            self.remove(self._children[-1], keep_global=keep_global)
 
-    def pop(self, index: int = -1) -> BaseLayer:
+    def pop(self, index: int = -1, keep_global: bool = True) -> BaseLayer:
         item = self._children[index]
-        self.remove(item)
+        self.remove(item, keep_global=keep_global)
         return item
 
     def close(self) -> None:
@@ -140,7 +149,9 @@ class Container(NullContainer, AbstractContainer):
             if hasattr(item, "close"):
                 item.close()
 
-    def _check_and_remove_item(self, item: BaseLayer):
+    def _check_and_remove_item(
+        self, item: BaseLayer, keep_global: bool = True
+    ) -> None:
         if isinstance(item, LayerStack):
             raise TypeError(
                 "A LayerStack is a Root object and cannot be added as a child."
@@ -152,25 +163,41 @@ class Container(NullContainer, AbstractContainer):
         elif self.parent is item:
             raise ValueError("Cannot add an ancestor container to a child container")
 
-        item.parent.remove(item)
-        item._parent_inverse = mat_inverse(self.matrix)
+        if keep_global:
+            item.parent.remove(item)
+            item._parent_inverse = mat_inverse(self.matrix)
+        else:
+            item.parent.remove(item, keep_global=False)
+            item._parent_inverse = np.identity(3, dtype=np.float64)
 
-    def append(self, item: BaseLayer) -> None:
-        self._check_and_remove_item(item)
+    def append(self, item: BaseLayer, keep_global: bool = True) -> None:
+        self._check_and_remove_item(item, keep_global=keep_global)
         self._children.append(item)
         item.parent = self
 
-    def insert(self, index: int, item: BaseLayer) -> None:
-        self._check_and_remove_item(item)
+    def insert(
+        self, index: int, item: BaseLayer, keep_global: bool = True
+    ) -> None:
+        self._check_and_remove_item(item, keep_global=keep_global)
         self._children.insert(index, item)
         item.parent = self
 
-    def remove(self, item: BaseLayer) -> None:
+    def remove(self, item: BaseLayer, keep_global: bool = True) -> None:
         if item not in self._children:
             raise ValueError(f"Item {item} is not in this {self.__class__.__name__}")
+        old_parent_mat = self.matrix
+        old_parent_inv = item._parent_inverse
         self._children.remove(item)
         item.parent = _NULL_CONTAINER
         item._parent_inverse = mat_inverse(item.parent.matrix)
+        if (
+            keep_global
+            and isinstance(item, BaseLayer)
+            and isinstance(old_parent_inv, np.ndarray)
+        ):
+            delta = old_parent_mat @ old_parent_inv
+            if not _is_identity_matrix(delta):
+                item._absorb_parent_delta(delta)
 
     def move(self, item: BaseLayer, new_index: int) -> None:
         if item not in self._children:
@@ -380,6 +407,15 @@ class BaseLayer(AbstractBaseLayer):
         ref_size = reference.region.size if reference is not None else self.region.size
         self._transform.add_transform(transform, reference_size=ref_size)
 
+    def _absorb_parent_delta(self, delta: np.ndarray) -> None:
+        """Absorbs a parent-space matrix delta into local transform to preserve global matrix."""
+        if _is_identity_matrix(delta):
+            return
+        pos = mat_position(self.region)
+        local_delta = mat_inverse(pos) @ delta @ pos
+        self._transform.sync_region(self.region)
+        self._transform.pre_multiply(local_delta)
+
 
 class LayerStack(Container):
     _IS_ROOT_CONTAINER = True
@@ -419,13 +455,22 @@ class GroupLayer(Container, BaseLayer, AbstractGroupLayer):
                 raise ValueError("Cannot add an ancestor container to a child container")
             curr = curr.parent
 
-    def append(self, item: BaseLayer) -> None:
+    def append(self, item: BaseLayer, keep_global: bool = True) -> None:
         self._check_ancestor(item)
-        super().append(item)
+        super().append(item, keep_global=keep_global)
 
-    def insert(self, index: int, item: BaseLayer) -> None:
+    def insert(
+        self, index: int, item: BaseLayer, keep_global: bool = True
+    ) -> None:
         self._check_ancestor(item)
-        super().insert(index, item)
+        super().insert(index, item, keep_global=keep_global)
+
+    def _absorb_parent_delta(self, delta: np.ndarray) -> None:
+        """Absorbs a parent-space matrix delta directly into the group's transform."""
+        if _is_identity_matrix(delta):
+            return
+        self._transform.sync_region(self.region)
+        self._transform.pre_multiply(delta)
 
     @property
     def matrix(self) -> np.ndarray:

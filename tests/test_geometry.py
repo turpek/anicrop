@@ -44,6 +44,7 @@ def make_layer_mock(
 
     layer_mock.parent = MagicMock()
     layer_mock.parent.matrix = parent_matrix
+    layer_mock._parent_inverse = np.identity(3)
 
     layer_mock.transform = MagicMock()
     layer_mock.transform.matrix = transform_matrix

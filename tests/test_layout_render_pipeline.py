@@ -105,7 +105,7 @@ def test_render_pipeline_integration_with_parent_group_transforms(mocker):
     group.set_transform(TransformRel().translate(20, 30).rotate(45).scale(2.0, 2.0))
 
     layer = make_test_layer((10, 10), TransformRel().rotate(90))
-    group.append(layer)
+    group.append(layer, keep_global=False)
 
     spy_view = mocker.spy(Image, "view")
 
@@ -211,7 +211,7 @@ def test_fit_geometry_render_pipeline_with_parent_group_transforms(mocker):
     group.set_transform(TransformRel().translate(20, 30).rotate(45).scale(2.0, 2.0))
 
     layer = make_test_layer((10, 10), TransformRel().rotate(90))
-    group.append(layer)
+    group.append(layer, keep_global=False)
 
     layout = Layout()
     layout.fit(layer, layer.global_region)
@@ -474,13 +474,12 @@ def test_fit_content_in_parent_group_render_pipeline(mocker):
     )
 
     group = GroupLayer()
-    group.set_transform(TransformRel().translate(20, 30))
-
     img = Image.new((200, 200), ImageFormat.RGBA)
     layer = Layer(img)
     layer.add_edit(Image.new((200, 200), ImageFormat.RGBA), Region.from_size(200, 200))
     layer.region += (10, 10)
     group.append(layer)
+    group.set_transform(TransformRel().translate(20, 30))
 
     layout = Layout()
     layout.fit_content(layer)
@@ -583,10 +582,9 @@ def test_resize_bounds_in_parent_group_render_pipeline(mocker):
     mocker.patch("anicrop.render.warp_patch", side_effect=fake_render_patch)
 
     group = GroupLayer()
-    group.set_transform(TransformRel().translate(20, 30))
-
     layer = make_test_layer((30, 20), TransformRel())
     group.append(layer)
+    group.set_transform(TransformRel().translate(20, 30))
 
     layout = Layout()
     # Posição da camada no Canvas (Espaço Global): (20 + 30, 30 + 20) = (50, 50)
