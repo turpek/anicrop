@@ -1,19 +1,19 @@
 # Plano de Correções — Achados via `anicrop-studio`
 
 > **Origem:** Investigação em `anicrop` puro dos achados relatados em `scripts/anicrop-studio/README.md`.
-> **Status:** Pendente (nenhum código de produção alterado ainda).
+> **Status:** Concluído (itens 1, 2 e 3 corrigidos em produção; itens 4 e 5 mantidos por decisão arquitetural da Viewport em 3 estágios).
 
 ---
 
 ## Resumo por Prioridade
 
-| # | Bug / Item | Severidade | Status da Verificação |
+| # | Bug / Item | Severidade | Status |
 |---|---|---|---|
-| 1 | `ScratchBuffer` cresce 1,5× em toda troca de `format`/`dtype` (`render_patch` com `GRAY` + `RGBA`) | **Crítica** | Reproduzido + causa raiz confirmada |
-| 2 | `render_patch` em zoom `< 1` lança `ValueError` de broadcast (`(15,18,4)` em `(16,18,4)`) | **Alta** | Reproduzido |
-| 3 | `ShapeLayer` (e possivelmente `TextLayer`) rasteriza a forma inteira sem recorte pela `Viewport` | **Média / Perf** | Reproduzido (1× e 2×) |
-| 4 | `Document.bg_color` não é exibido em `doc.preview(viewport)` | **Baixa / Design** | Confirmado |
-| 5 | `doc.preview(viewport)` renderiza conteúdo fora dos limites de `doc.canvas` | **Baixa / Design** | Confirmado |
+| 1 | `ScratchBuffer` cresce 1,5× em toda troca de `format`/`dtype` (`render_patch` com `GRAY` + `RGBA`) | **Crítica** | ✅ Corrigido (`1b18a6c`) |
+| 2 | `render_patch` em zoom `< 1` lança `ValueError` de broadcast (`(15,18,4)` em `(16,18,4)`) + deriva de 1 px em zoom fracionário `NEAREST` | **Alta** | ✅ Corrigido (`eda9539`) |
+| 3 | `ShapeLayer` rasteriza a forma inteira sem recorte pela `Viewport` (`TextLayer` medido em ~11 MB) | **Média / Perf** | ✅ Corrigido (`c518d00`) |
+| 4 | `Document.bg_color` não é exibido em `doc.preview(viewport)` | **Baixa / Design** | ✅ Mantido (estágio 1 do editor) |
+| 5 | `doc.preview(viewport)` renderiza conteúdo fora dos limites de `doc.canvas` | **Baixa / Design** | ✅ Mantido (pasteboard no estágio 2) |
 
 > **Nota (não é bug):** O pivô relativo `(0.5, 0.5)` do `GroupLayer` segue o contrato coberto por `test_group_layer_integration.py` (centro da região local dos filhos, sem `translate`). O comportamento de `_parent_inverse` ao trocar de grupo também é documentado.
 
@@ -102,9 +102,15 @@
   - `zoom = 1.0×`: `295.1 ms`, pico `174.1 MB`
   - `zoom = 2.0×`: `1460.0 ms`, pico `704.0 MB`
 - **Causa:** `get_lod(scale)` rasteriza toda a extensão da forma na escala efetiva (quantizada até `8×`), independentemente da região visível na `Viewport`.
-- **Direção de correção:**
-  - Avaliar rasterização por ROI (recorte pela interseção com a região visível da `Viewport`) ou teto adaptativo de orçamento de memória para o LOD vetorial.
-  - Medir também `TextLayer` antes de alterar.
+- **Resolução aplicada:**
+  - Adicionado suporte a `roi` em `Gradient.sample_rgba_float` e `EditShape.render` (com traço analítico via `_sdf_segment` em polígonos/estrelas para paridade bit-a-bit).
+  - Introduzido `ShapeBuffer(AbstractImageBuffer)` em `src/anicrop/shape.py`, plugado em `_ShapeRenderEdit` (sem alterar `render.py` nem `EditLayer.get_lod`).
+  - **Medição pós-correção (`1920×1080` em `Viewport(960, 640)`):**
+    - `zoom = 1.0×`: `75.8 ms`, pico `54.1 MB` (antes `162.5 ms` / `182.5 MB`)
+    - `zoom = 2.0×`: `63.5 ms`, pico `54.1 MB` (antes `1073.9 ms` / `738.2 MB`)
+    - `zoom = 4.0×`: `60.4 ms`, pico `54.1 MB` ($O(\text{viewport})$)
+    - `render_patch 64×64`: `1.5 ms`, pico `0.4 MB`
+  - `TextLayer` medido em `10.9 MB` (`1×`) e `11.2 MB` (`2×`) via Pyvips/Pango — sem necessidade de alteração.
 
 ---
 
@@ -114,7 +120,7 @@
 - **Confirmado:** Em `Document("t", 400, 300, bg_color=(255, 0, 0, 255))`:
   - `doc.preview(vp)` no centro do Canvas: `[204, 204, 204, 255]` (`Viewport.bg_color`)
   - `doc.render()` no centro do Canvas: `[255, 0, 0, 255]` (`Document.bg_color`)
-- **Direção:** Decidir se `preview()` deve compor o retângulo do `Canvas` com `doc.bg_color` acima de `viewport.bg_color`, ou documentar explicitamente que `bg_color` do `Document` só se aplica ao `render()`/`export()`.
+- **Decisão:** Mantido o comportamento atual. Na arquitetura de Viewport em 3 estágios do editor (1. fundo da Viewport + representação do Canvas/xadrez; 2. camadas do documento; 3. guias/overlays/alças), a representação visual do fundo do Canvas pertence ao Estágio 1, evitando que o motor pinte um retângulo opaco sob o documento quando o Estágio 2 usa `viewport.bg_color=(0, 0, 0, 0)`.
 
 ---
 
@@ -124,4 +130,4 @@
 - **Confirmado:** Retângulo transladado para `(-50, 50)`:
   - `doc.preview(vp)` em `(-25, 100)`: `[255, 0, 0, 255]` (visível fora do Canvas)
   - `doc.render().size`: `(400, 300)` (recortado ao tamanho do Canvas)
-- **Direção:** Útil como *pasteboard* em editores se combinado com moldura/representação do Canvas na `Viewport` (ver contexto de `Viewport`: `underlays` com xadrez/borda do Canvas + `overlays` no espaço da Viewport). Documentar claramente o comportamento ou oferecer flag opcional de recorte ao Canvas na `Viewport`.
+- **Decisão:** Mantido visível por padrão (*pasteboard*), coerente com a arquitetura de Viewport em 3 estágios. Caso o editor queira modo de recorte à folha no futuro, poderá ser oferecida uma flag opcional `clip_to_canvas: bool = False`.
