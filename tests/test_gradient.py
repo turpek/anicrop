@@ -227,3 +227,19 @@ def test_gradient_is_hashable():
     assert g1 == g2
     assert hash(g1) == hash(g2)
     assert len({g1, g2}) == 1
+
+
+def test_gradient_accepts_iterator_stops_and_rejects_non_finite_params():
+    """Valida que Gradient aceita iteradores de stops e rejeita NaN/Inf nos parametros."""
+    gen = ((t, (255, 0, 0)) for t in (0.0, 1.0))
+    grad = Gradient.linear(gen, angle=15.0)
+    assert len(grad.stops) == 2
+
+    with pytest.raises(ValueError, match="finite"):
+        Gradient.linear([(float("nan"), (255, 0, 0)), (1.0, (0, 0, 255))])
+    with pytest.raises(ValueError, match="finite"):
+        Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        Gradient.radial([(0.0, (0, 0, 0)), (1.0, (255, 255, 255))], center=(float("nan"), 0.5))
+    with pytest.raises(ValueError, match="finite"):
+        Gradient.radial([(0.0, (0, 0, 0)), (1.0, (255, 255, 255))], radius=float("inf"))

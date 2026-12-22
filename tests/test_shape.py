@@ -426,3 +426,14 @@ def test_shape_layer_x_y_span_is_renderable_rasterize_and_global_content_region(
     assert raster.effects[0] is not eff_mask
     assert raster.effects[0].image is not eff_mask.image
     layer.close()
+
+
+def test_shape_layer_rasterize_respects_dtype_and_empty_shape_content_is_noop():
+    """Valida dtype em ShapeLayer.rasterize e no-op em content.resize/fit para forma vazia."""
+    layer = ShapeLayer(EditShape.rect(30, 20, fill=(200, 100, 50, 255)))
+    raster_f32 = layer.rasterize(dtype=np.float32)
+    assert raster_f32.edits[0].image.dtype == np.float32
+
+    empty = ShapeLayer(EditShape.rect(30, 20, fill=None, stroke_width=0.0))
+    assert empty.content.resize(60, 40) is False
+    assert empty.content.fit(Region.from_rect(0, 0, 60, 40)) is False

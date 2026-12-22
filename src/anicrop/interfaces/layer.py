@@ -192,6 +192,6 @@ class AbstractShapeLayer(AbstractLeafLayer):
         pass
 
     @abstractmethod
-    def rasterize(self, scale: float = 1.0) -> Any:
+    def rasterize(self, scale: float = 1.0, dtype: Any = None) -> Any:
         """Converte a camada de forma em uma Layer raster independente."""
         pass

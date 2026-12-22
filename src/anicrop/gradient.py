@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -15,15 +15,19 @@ GradientStop = tuple[float, ColorRGBA]
 GradientStopInput = tuple[float, ColorLike]
 
 
-def _normalize_stops(stops: Sequence[GradientStopInput]) -> tuple[GradientStop, ...]:
+def _normalize_stops(stops: Iterable[GradientStopInput]) -> tuple[GradientStop, ...]:
     """Normaliza, clampa posições em [0, 1] e ordena os stops de um gradiente."""
-    if len(stops) < 2:
+    items = list(stops)
+    if len(items) < 2:
         raise ValueError(
-            f"Gradient requires at least 2 color stops, got {len(stops)}."
+            f"Gradient requires at least 2 color stops, got {len(items)}."
         )
     normalized: list[GradientStop] = []
-    for pos, color in stops:
-        t = max(0.0, min(1.0, float(pos)))
+    for pos, color in items:
+        raw_t = float(pos)
+        if not math.isfinite(raw_t):
+            raise ValueError(f"Gradient stop position must be finite, got {pos}.")
+        t = max(0.0, min(1.0, raw_t))
         normalized.append((t, normalize_color_rgba(color)))
     normalized.sort(key=lambda item: item[0])
     return tuple(normalized)
@@ -79,7 +83,7 @@ class Gradient:
         return self._stops
 
     @stops.setter
-    def stops(self, value: Sequence[GradientStopInput]) -> None:
+    def stops(self, value: Iterable[GradientStopInput]) -> None:
         self._stops = _normalize_stops(value)
 
     @property
@@ -88,7 +92,10 @@ class Gradient:
 
     @angle.setter
     def angle(self, value: float) -> None:
-        self._angle = float(value)
+        ang = float(value)
+        if not math.isfinite(ang):
+            raise ValueError(f"Gradient angle must be finite, got {value}.")
+        self._angle = ang
 
     @property
     def center(self) -> tuple[float, float]:
@@ -100,7 +107,10 @@ class Gradient:
             raise ValueError(
                 f"Gradient center must be a 2-tuple (cx, cy), got length {len(value)}."
             )
-        self._center = (float(value[0]), float(value[1]))
+        cx, cy = float(value[0]), float(value[1])
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            raise ValueError(f"Gradient center coordinates must be finite, got {value}.")
+        self._center = (cx, cy)
 
     @property
     def radius(self) -> float:
@@ -109,8 +119,8 @@ class Gradient:
     @radius.setter
     def radius(self, value: float) -> None:
         r = float(value)
-        if r <= 0.0:
-            raise ValueError(f"Gradient radius must be positive, got {r}.")
+        if not math.isfinite(r) or r <= 0.0:
+            raise ValueError(f"Gradient radius must be finite and positive, got {r}.")
         self._radius = r
 
     def cache_state(self) -> dict[str, Any]:

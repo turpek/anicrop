@@ -34,6 +34,11 @@ class BaseContentStrategy(ContentStrategy):
     def __init__(self, target: AbstractBaseLayer) -> None:
         self.target = target
 
+    def _has_content(self) -> bool:
+        if isinstance(self.target, (AbstractTextLayer, AbstractShapeLayer)):
+            return self.target.local_content_region() is not None
+        return True
+
     def resize(
         self,
         width: int,
@@ -43,6 +48,8 @@ class BaseContentStrategy(ContentStrategy):
             raise ValueError(
                 f"Dimensões inválidas para resize: ({width}, {height}). Devem ser positivas."
             )
+        if not self._has_content():
+            return False
 
         cur_w, cur_h = self.target.global_region.size
         if cur_w <= 0 or cur_h <= 0:
@@ -65,6 +72,9 @@ class BaseContentStrategy(ContentStrategy):
             ref_region = ref[1]
         else:
             ref_region = resolve_region(ref)  # type: ignore[arg-type]
+
+        if not self._has_content():
+            return False
 
         cur_region = self.target.global_region
 

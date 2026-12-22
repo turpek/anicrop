@@ -501,3 +501,27 @@ def test_group_layer_fit_geometry_clips_child_effects():
     assert group.frame.clips_children is True
     assert rendered[55, 72, 2] == 255
     assert rendered[55, 80, 3] == 0
+
+
+def test_stroke_outside_does_not_bleed_through_semitransparent_interior():
+    """Valida que StrokePosition.OUTSIDE nao vaza cor do contorno sob preenchimento semitransparente."""
+    img = make_square_image(size=40, rect=(10, 10, 20, 20), color=(255, 0, 0, 128))
+    stroke = StrokeEffect(
+        width=3.0, color=(0, 0, 255, 255), position=StrokePosition.OUTSIDE
+    )
+
+    out = stroke.apply(img, np.identity(3, dtype=np.float64))
+
+    # Centro do interior semitransparente deve continuar vermelho puro sem azul do stroke
+    np.testing.assert_array_equal(out[20, 20], [255, 0, 0, 128])
+    # Borda externa do contorno deve ter azul
+    assert int(out[20, 8, 2]) > 200
+
+
+def test_stroke_padding_uses_same_uniform_scale_as_apply():
+    """Valida que StrokeEffect.get_padding usa a mesma escala uniforme do apply sob escala anisotropica."""
+    stroke = StrokeEffect(width=4.0, position=StrokePosition.OUTSIDE)
+    aniso = np.diag([4.0, 1.0, 1.0])
+
+    # Escala uniforme = sqrt(4 * 1) = 2.0 -> pad = ceil(4 * 2) + 2 = 10
+    assert stroke.get_padding(aniso) == (10, 10, 10, 10)
