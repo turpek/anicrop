@@ -15,7 +15,7 @@ Este documento centraliza todos os objetivos arquiteturais, otimizações e o pr
 - [x] ~~7. Refatorar as conversões de `bbox` para `rect` (ex: `rect_to_region`).~~
 - [x] ~~8. Otimização por Oclusão Conservadora (Early-Exit via _opacity_mask).~~
 - [ ] 9. Recorte Opcional de Edição nos Limites da Camada (`_clip_to_parent`).
-- [ ] 10. Implementar Abordagem Híbrida: Tiled Pass para Zoom In (Alta Resolução).
+- [x] ~~10. Implementar Abordagem Híbrida: Tiled Pass para Zoom In (`TiledViewportRender` em `anicrop/tile.py`).~~
 - [x] ~~11. Tratar Artefatos de Borda (Ringing do Lanczos).~~
 - [x] ~~12. Refatorar o `Layout` para operar via `GeometryController` / `GeometryStrategy` (puramente espacial, sem `crop` de pixels).~~
 - [x] ~~13. Criar teste para validar o dessincronismo entre o cache da máscara (`FitGeometry`) e a geometria estrutural (`base`) após mutação de coordenadas.~~
@@ -86,11 +86,16 @@ O Overshoot causado pelo kernel Sinc gera linhas fantasmas ("Edge Ringing"). As 
 ## 🛠 Tarefas Futuras Pendentes
 
 ### A) Renderização Híbrida e Sistema de Tiles
-Para exibir painéis imensos (gigapixels), o fluxo foi dividido em 2 braços, dos quais o segundo ainda precisa de implementação:
-1. **Direct Pass (Zoom Out - Já resolvido pelo cache LOD):** Carrega-se a malha reduzida no tamanho da tela, fazendo warp direto.
-2. **Tiled Pass (Zoom In - PENDENTE):** Quando a câmera aproxima perto do limite $1:1$, o motor deve invocar uma malha (Grid).
-   - **O que fazer:** Criar uma classe `TileGrid`. Através dela, toda interseção visual ativa fatias virtuais de $512 \times 512$ na RAM.
-   - **Alocação Inteligente:** Deve-se utilizar um **buffer reutilizável único**. O sistema mastiga a visibilidade pintando os ladrilhos necessários um de cada vez pelo pipeline, colando na Viewport sem criar explosões de RAM simultâneas.
+Para exibir e navegar painéis grandes/em zoom com alta taxa de quadros mantendo zero acoplamento de cache no fluxo de renderização (`render.py`):
+1. **Direct Pass (Zoom Out - Concluído via LOD):** `EditLayer.get_lod(scale)` + `ViewportRender.render_canvas`.
+2. **Tiled Pass de Cena/Viewport (`TiledViewportRender` em `src/anicrop/tile.py` — Concluído):**
+   - Grade fixa de tiles (`tile_size=256`, configurável) ancorada no espaço do Canvas escalado (`s_x, s_y`), totalmente invariante ao pan e com offset inteiro único na tela (zero costuras).
+   - Cache LRU thread-safe com teto configurável (`max_bytes`, padrão 64 MB) e liberação determinística (`.close()`), chaveado por `(tx, ty, s_x, s_y, interp, format, dtype)`.
+   - Fast-paths por tile: `empty` (skip 0 ms), `opaque` (`np.copyto` direto) e semitransparente (`blend_normal` Cython sobre o Estágio 1).
+   - Continuidade de efeitos espaciais (`BlurFilter`, `DropShadow`, `Stroke`) entre bordas de tiles via padding automático (`_max_scene_padding`).
+   - Invalidação cirúrgica por região de Canvas (`invalidate(canvas_region)`) ou tela (`invalidate_screen(screen_region, viewport)`).
+   - *Métrica validada (800×600, 2× zoom, `LANCZOS`, `background.jpg` + `character.png`):* **32.4 ms (31 FPS) → 2.79 ms (359 FPS) em pan misto / 0.76 ms (1318 FPS) em pan quente**, usando ~5 MB.
+3. **Tiles Internos por Camada (Tarefas 4 e 6 — Opcional / Futuro):** Caso no futuro seja necessário editar individualmente camadas em composições gigapixel com dezenas de camadas pesadas sem invalidar o tile composto inteiro.
 
 ### B) Recorte Opcional de Edição (`_clip_to_parent`)
 Edições de patches menores que escapam dos limites reais do layer base (fundo original) podem re-aparecer erroneamente durante uma rotação de enquadramento.
