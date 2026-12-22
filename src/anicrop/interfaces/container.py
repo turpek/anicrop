@@ -36,27 +36,27 @@ class AbstractContainer(ABC):
         pass
 
     @abstractmethod
-    def append(self, item: Any) -> None:
+    def append(self, item: Any, keep_global: bool = True) -> None:
         """Adiciona um item ao contêiner."""
         pass
 
     @abstractmethod
-    def insert(self, index: int, item: Any) -> None:
+    def insert(self, index: int, item: Any, keep_global: bool = True) -> None:
         """Insere um item em uma posição específica."""
         pass
 
     @abstractmethod
-    def remove(self, item: Any) -> None:
+    def remove(self, item: Any, keep_global: bool = True) -> None:
         """Remove um item do contêiner."""
         pass
 
     @abstractmethod
-    def clear(self) -> None:
+    def clear(self, keep_global: bool = True) -> None:
         """Remove todos os itens do contêiner."""
         pass
 
     @abstractmethod
-    def pop(self, index: int = -1) -> Any:
+    def pop(self, index: int = -1, keep_global: bool = True) -> Any:
         """Remove e retorna o item no índice especificado."""
         pass
 

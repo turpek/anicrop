@@ -179,14 +179,9 @@ def clone_group(group: GroupLayer) -> GroupLayer:
     cloned.transform.copy_from(group.transform)
 
     for child in group:
-        if isinstance(child, Layer):
-            cloned.append(clone_layer(child))
-        elif isinstance(child, TextLayer):
-            cloned.append(clone_text_layer(child))
-        elif isinstance(child, ShapeLayer):
-            cloned.append(clone_shape_layer(child))
-        elif isinstance(child, GroupLayer):
-            cloned.append(clone_group(child))
+        cloned_child = clone_node(child)
+        cloned.append(cloned_child, keep_global=False)
+        cloned_child._parent_inverse = child._parent_inverse.copy()
 
     if group.mask is not None:
         cloned._mask = _clone_mask(group.mask)
@@ -225,7 +220,9 @@ def merge(
     group = GroupLayer(name=name)
 
     for item in layers:
-        group.append(clone_node(item))
+        cloned = clone_node(item)
+        cloned._absorb_parent_delta(item.parent.matrix @ item._parent_inverse)
+        group.append(cloned)
 
     return group
 
@@ -415,7 +412,7 @@ class Combine:
 
         if remove_source:
             for layer in sequence:
-                parent.remove(layer)
+                parent.remove(layer, keep_global=False)
             parent.insert(lowest_index, merged_group)
 
         return merged_group

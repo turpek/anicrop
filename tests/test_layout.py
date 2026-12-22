@@ -445,10 +445,9 @@ def test_layout_fit_content_apos_fit_preserva_tamanho_das_edicoes(mocker):
 def test_layout_fit_content_em_camada_dentro_de_group_layer_transformado(mocker):
     """Testa se fit_content em camada dentro de um GroupLayer transformado projeta target.global_region no Espaço Global (Canvas) correto."""
     group = GroupLayer()
-    group.set_transform(TransformRel().translate(20, 30))
-
     layer = make_transformed_layer(x=10, y=10, w=200, h=200)
     group.append(layer)
+    group.set_transform(TransformRel().translate(20, 30))
 
     mocker.patch(
         "anicrop.layout.calculate_content_rect",

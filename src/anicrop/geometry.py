@@ -178,7 +178,12 @@ class LayerGeometry(GeometryStrategy):
 
     def _compute_matrix(self) -> ndarray:
         base = self._base
-        return base.parent.matrix @ mat_position(self.region) @ base.transform.matrix
+        return (
+            base.parent.matrix
+            @ base._parent_inverse
+            @ mat_position(self.region)
+            @ base.transform.matrix
+        )
 
     def _compute_region(self) -> Region:
         return self._region
@@ -221,7 +226,12 @@ class TextGeometry(GeometryStrategy):
 
     def _compute_matrix(self) -> ndarray:
         base = self._base
-        return base.parent.matrix @ mat_position(self.region) @ base.transform.matrix
+        return (
+            base.parent.matrix
+            @ base._parent_inverse
+            @ mat_position(self.region)
+            @ base.transform.matrix
+        )
 
     def _compute_region(self) -> Region:
         w, h = self._base._measure_natural()
@@ -242,7 +252,12 @@ class ShapeGeometry(GeometryStrategy):
 
     def _compute_matrix(self) -> ndarray:
         base = self._base
-        return base.parent.matrix @ mat_position(self.region) @ base.transform.matrix
+        return (
+            base.parent.matrix
+            @ base._parent_inverse
+            @ mat_position(self.region)
+            @ base.transform.matrix
+        )
 
     def _compute_region(self) -> Region:
         w, h = self._base.edit_shape.size
@@ -261,13 +276,18 @@ class FitGeometry(GeometryStrategy):
     ):
         super().__init__()
         self._base = base
-        parent_mat = base.parent.matrix
+        parent_mat = base.parent.matrix @ base._parent_inverse
         rect = calculate_region_rect(mat_inverse(parent_mat), region)
         self._region = Region.from_rect(*rect)
 
     def _compute_matrix(self) -> ndarray:
         base = self._base
-        return base.parent.matrix @ mat_position(self.region) @ base.transform.matrix
+        return (
+            base.parent.matrix
+            @ base._parent_inverse
+            @ mat_position(self.region)
+            @ base.transform.matrix
+        )
 
     def _compute_region(self) -> Region:
         return self._region
