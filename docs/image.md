@@ -43,6 +43,12 @@ A classe `Image` garante a integridade dos dados de imagem (validação de forma
   - `dtype` (`Any`): Tipo de dado dos pixels (`np.uint8`, `np.uint16`, `np.float32`). Se omitido (`...`), utiliza `config.dtype`.
 - **Retorno**: `Image` — Nova instância alocada.
 
+#### `fill(color: int | float | Sequence[int | float] = 0) -> Image`
+- **Descrição**: Preenche todos os pixels da imagem *in-place* com `color`, normalizando automaticamente o número de canais e o alfa padrão para o `dtype` (`255` em `uint8`, `65535` em `uint16`, `1.0` em `float32`). Utiliza escrita empacotada por palavra (`uint16`/`uint32`/`uint64`) em buffers `ArrayBuffer` e `MMapBuffer` alinhados (incluindo sub-regiões `view(...)`), oferecendo limpeza de baixa latência para reutilização de buffers de renderização (`dst`, `clear=True`).
+- **Parâmetros**:
+  - `color` (`int | float | Sequence[int | float]`): Valor escalar ou sequência de canais de cor (padrão `0`).
+- **Retorno**: `Image` — A própria instância (`self`).
+
 #### `set_memory_threshold(threshold_pixels: int | None) -> None` / `get_memory_threshold() -> int | None`
 - **Descrição**: Configura ou consulta globalmente o limite de pixels para alocação de buffers em RAM antes de usar paginação em disco.
 - **Exemplo de Uso**:

@@ -73,9 +73,10 @@ Além da comparação `memcmp` de `matrix[:2, :2].tobytes()` (~15–105 ns), o c
 - Dimensões da moldura lógica (`layer.global_region.size`, `layer.control._offset` — cobrindo `layer.layout.resize_bounds` / `fit`);
 - Formato e profundidade de bits (`layer.format`, `dtype` do primeiro edit visível);
 - Padding agregado de efeitos (`layer._effects.get_padding()`);
-- Escala de câmera da `Viewport` (`zoom` / `fit_scale`) e tamanho de recorte contra a borda da superfície ou máscara ativa.
+- Escala de câmera da `Viewport` (`zoom` / `fit_scale`), tamanho de recorte contra a borda da superfície (ou `viewport.canvas_screen_region` quando `clip_canvas=True`) e máscara ativa;
+- Modo de interpolação (`InterpMode`): trocar entre modos (ex.: `LINEAR`/`NEAREST` em interação → `LANCZOS` no frame final) invalida automaticamente `baked_warp` / `baked_effects`.
 
-Assim, translações puras da camada ou *pan* na `Viewport` (mantendo a camada sem recorte variável) reaproveitam o `baked_warp` em $O(1)$, enquanto mudanças de zoom, formato, dtype, moldura ou bordas da superfície invalidam e fecham o buffer anterior deterministicamente.
+Assim, translações puras da camada ou *pan* na `Viewport` (mantendo a camada sem recorte variável) reaproveitam o `baked_warp` em $O(1)$, enquanto mudanças de zoom, formato, dtype, interpolação, moldura, `clip_canvas` ou bordas da superfície invalidam e fecham o buffer anterior deterministicamente.
 
 ---
 
@@ -174,11 +175,11 @@ Para garantir gerenciamento atômico e rastreabilidade total de modificações:
 Ao renderizar recortes parciais através de `render_patch(..., view_region=...)`, o renderizador calcula a `effective_region = surface.region & view_region` e a repassa a `cache.wrap(container, effective_region=effective_region, surface=surface)`.
 
 ### Regra de Preservação de Integridade:
-Uma camada só é envolvida em `CachedLayerView` se a interseção com a região efetiva **não alterar o seu tamanho geométrico expandido** (`expand_bounds(layer.global_region, layer)`):
+Uma camada só é envolvida em `CachedLayerView` se a interseção com a região efetiva **não alterar o seu tamanho geométrico expandido** no espaço de coordenadas da superfície ativa (espaço de tela para `Viewport`, espaço de Canvas para `Canvas`):
 
 ```python
 if effective_region is not None:
-    layer_bounds = expand_bounds(raw.global_region, raw)
+    layer_bounds, _ = _resolve_layer_bounds_on_surface(raw, surface)
     if not effective_region.overlaps(layer_bounds):
         return target
     if (layer_bounds & effective_region).size != layer_bounds.size:
@@ -213,8 +214,9 @@ assert not cache.is_dirty(layer)
 O parâmetro `cache: AbstractLayerCache | None = None` é aceito de maneira uniforme em todos os pontos de renderização e composição do motor:
 
 - **Renderizadores (`BaseRenderer`, `CanvasRender`, `ViewportRender`):**
-  - `render_scene(container, surface, ..., cache=cache)`
-  - `render_patch(container, surface, view_region, ..., cache=cache)`
+  - `render_scene(container, surface, ..., cache=cache, dst=None, clear=True)`
+  - `render_patch(container, surface, view_region, ..., cache=cache, dst=None, clear=True)`
+  - `render_canvas(container, viewport, view_region=None, ..., cache=cache, dst=None, clear=True)` *(em `ViewportRender`, ativa `clip_canvas=True`)*
   - `render_container(container, ..., cache=cache)`
   - `render_layer(layer, ..., cache=cache)`
 - **Fachada `Document`:**

@@ -30,6 +30,10 @@ A classe `Viewport` representa o retângulo da janela de exibição (ex: um pain
 - **Descrição**: Retorna a dimensão `(width, height)` do Canvas atualmente vinculado à Viewport em tempo real como um `Point`.
 - **Retorno**: `Point`.
 
+#### `@property canvas_screen_region -> Region`
+- **Descrição**: Retorna a `Region` do Canvas vinculado projetada em coordenadas de tela da Viewport (`calculate_region_rect(self.view_matrix, self._canvas.region)`). Útil tanto para compor o fundo do Canvas em espaço de tela quanto para alinhar o recorte de cena com `ViewportRender.render_canvas`.
+- **Retorno**: `Region`.
+
 #### `@property size -> Point`
 - **Descrição**: Retorna a dimensão `(width, height)` da janela de exibição da Viewport como um `Point`.
 - **Retorno**: `Point` (subtipo de `tuple[float, float]`).
@@ -121,7 +125,9 @@ preview.save("preview_camera.png")
 
 ---
 
-## 3. Comportamento de `preview()` em Editores (Fundo e *Pasteboard*)
+## 3. Comportamento de `preview()`, `ViewportRender.render_canvas()` e *Pasteboard*
 
-- **Fundo da Viewport vs `Canvas.bg_color`:** `doc.preview(viewport)` preenche a saída com `viewport.bg_color` (não aplica `doc.canvas.bg_color`, que é usado em `doc.render()` e `doc.export()`). Em editores com pipeline em 3 estágios (1. fundo/prancheta/xadrez da folha; 2. camadas do documento com `viewport.bg_color=(0, 0, 0, 0)`; 3. guias/seleção/alças), a representação visual do Canvas fica isolada no Estágio 1.
-- **Conteúdo fora do Canvas (*Pasteboard*):** diferentemente de `doc.render()`, que recorta aos limites de `doc.canvas`, `doc.preview(viewport)` renderiza camadas posicionadas fora da área do Canvas enquanto estiverem dentro da janela da `Viewport`.
+- **Fundo da Viewport vs `Canvas.bg_color`:** `doc.preview(viewport)` preenche a saída com `viewport.bg_color` (não aplica `doc.canvas.bg_color`, que é usado em `doc.render()` e `doc.export()`). Em editores com pipeline em 3 estágios (1. fundo/xadrez em espaço de tela no recorte `viewport.canvas_screen_region`; 2. camadas do documento via `ViewportRender.render_canvas(..., dst=scene_buf, clear=False)`; 3. guias/seleção/alças via `render_scene`/`render_patch` na Viewport inteira), a representação visual do Canvas fica isolada no Estágio 1 sem sofrer zoom/warp.
+- **Conteúdo fora do Canvas (*Pasteboard*) vs Recorte no Canvas:**
+  - `ViewportRender.render_scene(...)` / `doc.preview(viewport)` usam `ViewportFrame` e renderizam camadas posicionadas fora do Canvas enquanto estiverem dentro da janela da `Viewport` (ideal para overlays e guias).
+  - `ViewportRender.render_canvas(container, viewport, view_region=None, ..., dst=None, clear=True)` usa `ViewportCanvasFrame(ViewportFrame)` para recortar a cena exatamente em `viewport.canvas_screen_region`, retornando uma `Image` no tamanho inteiro da `Viewport` (ou do patch `view_region`, quando fornecido). Suporta composição in-place em buffer pré-alocado (`dst` + `clear=False`) e integração completa com `LayerCache`.
