@@ -131,3 +131,48 @@ preview.save("preview_camera.png")
 - **Conteúdo fora do Canvas (*Pasteboard*) vs Recorte no Canvas:**
   - `ViewportRender.render_scene(...)` / `doc.preview(viewport)` usam `ViewportFrame` e renderizam camadas posicionadas fora do Canvas enquanto estiverem dentro da janela da `Viewport` (ideal para overlays e guias).
   - `ViewportRender.render_canvas(container, viewport, view_region=None, ..., dst=None, clear=True)` usa `ViewportCanvasFrame(ViewportFrame)` para recortar a cena exatamente em `viewport.canvas_screen_region`, retornando uma `Image` no tamanho inteiro da `Viewport` (ou do patch `view_region`, quando fornecido). Suporta composição in-place em buffer pré-alocado (`dst` + `clear=False`) e integração completa com `LayerCache`.
+
+---
+
+## 4. Renderização por Tiles com Cache LRU (`TiledViewportRender` — `anicrop.tile`)
+
+Para navegação interativa com zoom (*pan* de documentos maiores que a `Viewport`), o módulo `anicrop.tile` oferece `TiledViewportRender`, totalmente desacoplado do pipeline de `render.py`:
+
+### Principais Características
+- **Grade fixa ancorada no Canvas escalado (`tile_size=256`):** cada tile `(tx, ty)` cobre `[tx·T, (tx+1)·T] × [ty·T, (ty+1)·T]` no espaço do Canvas multiplicado pela escala da `Viewport`, permanecendo **100% invariante ao pan**. Na montagem, um único offset inteiro `(round(ox), round(oy))` garante zero costuras entre tiles vizinhos.
+- **Cache LRU Thread-Safe (`max_bytes=64 MB`):** chaveado por `(tx, ty, s_x, s_y, interp, format, dtype)`, com evicção determinística chamando `.close()` nos buffers descartados.
+- ***Batch Render* de tiles faltantes (`_render_tile_batch`):** quando múltiplos tiles contíguos dão miss no mesmo frame (ex.: *settle* após zoom ou nova coluna no pan), todos são renderizados em **1 único pass** e fatiados em `T×T`, reduzindo drasticamente a latência de cold miss.
+- **Fast-Paths por Tile:** tiles vazios (`empty`) são pulados; tiles 100% opacos (`opaque`) usam `np.copyto` direto; tiles semitransparentes usam `blend_normal` Cython sobre o fundo da `Viewport` (preservando o Estágio 1 com `clear=False`).
+- **Continuidade de Efeitos Espaciais:** detecta automaticamente o maior padding de efeitos ativos (`BlurFilter`, `DropShadowEffect`, `StrokeEffect`, `OuterGlowEffect`) e expande a área de renderização do tile/batch antes do recorte, evitando costuras nas bordas.
+- **Invalidação Preguiçosa (*Lazy*):** `invalidate(canvas_region=None)` e `invalidate_screen(screen_region, viewport)` são *no-op* em $O(1)$ quando não há tiles em cache e adiam a evicção para uma única varredura (`_flush_invalidations`) somente quando `render_canvas(...)` (ou `tile_count` / `bytes_used`) for acessado.
+
+### API Principal
+
+```python
+from anicrop import Image, ImageFormat, TiledViewportRender, Viewport
+from anicrop.enums import InterpMode
+
+with TiledViewportRender(tile_size=256, max_bytes=64 * 1024 * 1024) as tiled:
+    buf = Image.new((800, 600), ImageFormat.RGBA, color=(42, 42, 42, 255))
+
+    # Renderiza cena recortada no Canvas sobre buf (pan reutiliza tiles do LRU)
+    tiled.render_canvas(
+        doc.stack,
+        viewport,
+        interp=InterpMode.LANCZOS,
+        dst=buf,
+        clear=False,
+    )
+
+    # Invalidação cirúrgica após editar/pintar uma região
+    tiled.invalidate(dirty_canvas_region)
+    # ou em coordenadas de tela:
+    tiled.invalidate_screen(dirty_screen_region, viewport)
+
+    # Observabilidade: tiled.tile_count, tiled.bytes_used, tiled.hits, tiled.misses
+```
+
+> [!TIP]
+> **Quando usar `TiledViewportRender` vs `ViewportRender.render_canvas`:**
+> - **Pan e estado final (*settle*):** use `TiledViewportRender` (reaproveita tiles a 350–1300+ FPS em `LANCZOS`).
+> - **Zoom interativo contínuo (scroll):** use `ViewportRender.render_canvas` direto com interpolação rápida (`LINEAR`/`AREA`) para não poluir o LRU com escalas intermediárias descartáveis.

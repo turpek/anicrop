@@ -281,3 +281,11 @@ renderer.render_scene([layer], canvas, cache=cache)
 Quando a cena é orquestrada através do `Document(history=True)` ou instâncias de proxies dinâmicos (`HistoryProxy`, `CollectionProxy`):
 - O `LayerCache` desempacota automaticamente as camadas e contêineres recebidos via `getattr(item, "_target", item)`.
 - Como o cache opera apenas criando `CachedLayerView` / `CachedGroupView` efêmeras na entrada do render (sem mutar a camada original), nenhum interceptor de histórico é acionado e nenhum comando fantasma entra no `GlobalHistory`.
+
+---
+
+## 12. `LayerCache` vs `TiledViewportRender`
+
+Os dois sistemas de cache do `anicrop` têm papéis complementares:
+- **`LayerCache` (`anicrop.cache`):** cache **por camada** ideal para **edição com câmera parada** (arrastar/transformar 1 camada, pintar incrementalmente via *delta mode*, ajustar opacidade/efeitos mantendo as demais camadas em cache hit).
+- **`TiledViewportRender` (`anicrop.tile`):** cache **de cena por tiles** (`256×256` em LRU) ideal para **navegação com zoom (pan)** onde a câmera se move sobre o documento parado. Consulte [docs/viewport.md](viewport.md) para detalhes da API.

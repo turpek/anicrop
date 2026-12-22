@@ -44,10 +44,11 @@
 - **Backend Híbrido de Imagem & LOD:** Chaveamento transparente de dados de imagem (`Image`) entre `numpy.ndarray` (memória) e `MMapBuffer` (`np.memmap` no disco) para imagens gigantes ($\ge 8192\text{px}$), com pirâmide de nível de detalhe (*Level of Detail* - LOD) em `EditLayer`.
 - **I/O Modular de Alta Performance (`anicrop.io`):** Decodificação C/SIMD com subamostragem direta (*shrink-on-load*) via `PyvipsBackend` e fallback modular via `OpenCVBackend`.
 - **Fachada & Histórico Reativo:** Classe Facade `Document` oferecendo políticas reativas com histórico (`GlobalHistory` via proxies reativos: `ProxyLayer`, `GroupProxy`, `BaseContainerProxy`, `CombineProxy`, `ProxyMask`, `ProxyComposer`) e suporte a Undo/Redo atômico em todas as operações de contêiner e composição (`doc.combine`), ou modo direto de alta performance (`DirectDocumentPolicy`).
-- **Motor de Renderização:** Renderização por patch (`ViewportRender` para previews interativos e `CanvasRender` para exportações finais em alta resolução) e visualizador OpenCV (`Viewer`).
+- **Motor de Renderização:** Renderização por patch e in-place (`dst`/`clear`), `ViewportRender` (incluindo `render_canvas` com `ViewportCanvasFrame`), `TiledViewportRender` (`anicrop.tile`, cache LRU de tiles com *batch render* e invalidação preguiçosa para pan em zoom), `CanvasRender` para exportações em alta resolução e visualizador OpenCV (`Viewer`).
 
 ### Escopo Futuro (Roadmap):
-- **Tiled Warping & Renderização por Mosaico (Tarefas 4, 6, 10):** Renderização de transformações afins fragmentadas em tiles/blocos para telas ou exportações ultra-gigantes com pegada de memória fixa e estrita.
+- **Tiles Internos por Camada (Tarefas 4, 6 — Opcional):** Fragmentação interna de `Layer` em tiles para edição gigapixel multi-camada sem invalidar tiles compostos (a Tarefa 10 de *Tiled Pass* de cena/viewport já foi concluída em `TiledViewportRender`).
+- **Primitivas de Reprojeção e Navegação de Buffer (Tarefa 40):** `border_value` em `warp_affine`/`warp_perspective` e reprojeção de buffer de Viewport via matriz delta ($M_{\Delta}$).
 - **Multi-Band Blending (Tarefa 25):** Fusão piramidal multi-frequência (Laplacian/Gaussian pyramid) para stitching contínuo sem costuras perceptíveis de transição ou iluminação.
 
 ### O que o projeto NÃO faz:
