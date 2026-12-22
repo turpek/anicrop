@@ -16,16 +16,33 @@ _HISTORY_SPEC_CACHE: dict[type, dict[str, Track]] = {}
 _IS_FLUENT_CACHE: dict[type, bool] = {}
 
 
+def is_proxy(obj: Any) -> bool:
+    """Retorna True somente se obj for uma instância real de HistoryProxy."""
+    base = ProxyRegistry._BASE_PROXY_CLS
+    return base is not None and isinstance(obj, base)
+
+
 def unwrap_target(obj: Any) -> Any:
-    """Extrai o objeto real de domínio se obj for um Proxy."""
-    return getattr(obj, "_target", obj)
+    """Extrai o objeto real de domínio se obj for um HistoryProxy."""
+    if is_proxy(obj):
+        return object.__getattribute__(obj, "_target")
+    return obj
+
+
+def _unwrap_arg(obj: Any) -> Any:
+    raw = unwrap_target(obj)
+    if isinstance(raw, list):
+        return [unwrap_target(x) for x in raw]
+    if isinstance(raw, tuple):
+        return tuple(unwrap_target(x) for x in raw)
+    return raw
 
 
 def unwrap_call_args(args: tuple, kwargs: dict) -> tuple[tuple, dict]:
-    """Desempacota proxies de argumentos posicionais e nomeados."""
+    """Desempacota proxies de argumentos posicionais, nomeados e coleções rasas."""
     return (
-        tuple(unwrap_target(a) for a in args),
-        {k: unwrap_target(v) for k, v in kwargs.items()},
+        tuple(_unwrap_arg(a) for a in args),
+        {k: _unwrap_arg(v) for k, v in kwargs.items()},
     )
 
 
@@ -134,7 +151,7 @@ class ProxyRegistry:
 
     def get_or_create(self, target: Any) -> Any:
         """Retorna o proxy para `target` via Identity Map (ou o próprio `target` se não rastreável)."""
-        if target is None or hasattr(target, "_target") or target is _NULL_CONTAINER:
+        if target is None or is_proxy(target) or target is _NULL_CONTAINER:
             return target
 
         target_cls = type(target)

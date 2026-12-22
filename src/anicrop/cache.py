@@ -583,8 +583,8 @@ def _unwrap_cache_target(obj: Any) -> Any:
             curr = curr._layer
         elif isinstance(curr, CachedGroupView):
             curr = curr._group
-        elif hasattr(curr, "_target"):
-            curr = curr._target
+        elif getattr(type(curr), "_IS_HISTORY_PROXY", False):
+            curr = object.__getattribute__(curr, "_target")
         else:
             return curr
 

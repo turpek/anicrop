@@ -51,8 +51,14 @@ class NormalPolicy(HistoryPolicy):
         if cmd_cls is None:
             return fn()
         cmd = cmd_cls.from_call(target, name, args, kwargs)
-        with history.disabled():
-            res = fn()
+        try:
+            with history.disabled():
+                res = fn()
+        except BaseException:
+            with history.disabled():
+                cmd.seal()
+                cmd.undo()
+            raise
         cmd.seal()
         if cmd.has_changes():
             history._push(cmd, target, name)
@@ -168,9 +174,16 @@ class _MergingPolicy(HistoryPolicy):
             and self.should_merge(stack[-1], cmd_cls, name, target)
         ):
             top = stack[-1]
+            rollback_cmd = cmd_cls.from_call(target, name, args, kwargs)
             self._prepare_merge(top, name)
-            with history.disabled():
-                res = fn()
+            try:
+                with history.disabled():
+                    res = fn()
+            except BaseException:
+                with history.disabled():
+                    rollback_cmd.seal()
+                    rollback_cmd.undo()
+                raise
             top.capture_after()
             if not top.has_changes():
                 stack.pop()
@@ -180,8 +193,14 @@ class _MergingPolicy(HistoryPolicy):
 
         cmd = cmd_cls.from_call(target, name, args, kwargs)
         cmd.merge_key = token
-        with history.disabled():
-            res = fn()
+        try:
+            with history.disabled():
+                res = fn()
+        except BaseException:
+            with history.disabled():
+                cmd.seal()
+                cmd.undo()
+            raise
         cmd.seal()
         if cmd.has_changes():
             stack.append(cmd)
@@ -277,9 +296,9 @@ class PolicyScope:
 class GlobalHistory:
     """Motor central de Undo/Redo com políticas configuráveis por escopo via blocos `with`."""
 
-    def __init__(self) -> None:
-        self._undo_stack: deque[Command] = deque()
-        self._redo_stack: deque[Command] = deque()
+    def __init__(self, max_history: int | None = None) -> None:
+        self._undo_stack: deque[Command] = deque(maxlen=max_history)
+        self._redo_stack: deque[Command] = deque(maxlen=max_history)
         self._default_policy: HistoryPolicy = _NORMAL_POLICY
         self._scopes: list[PolicyScope] = []
 
@@ -387,6 +406,12 @@ class GlobalHistory:
         finally:
             self._scopes.pop()
 
+    def _is_disabled_for(self, target: Any, member: str | None) -> bool:
+        for scope in reversed(self._scopes):
+            if scope.is_global() or (scope.target == target and scope.member == member):
+                return isinstance(scope.policy, DisabledPolicy)
+        return isinstance(self._default_policy, DisabledPolicy)
+
     def _has_active_atomic(self, target: Any, member: str | None) -> bool:
         for scope in reversed(self._scopes):
             if scope.macro is not None:
@@ -404,7 +429,9 @@ class GlobalHistory:
         member: str | None = None,
     ):
         """Contexto atômico reentrante que agrupa mutações em um MacroCommand com rollback."""
-        if self._has_active_atomic(target, member):
+        if self._is_disabled_for(target, member) or self._has_active_atomic(
+            target, member
+        ):
             yield None
             return
 
@@ -424,7 +451,7 @@ class GlobalHistory:
         self._scopes.append(scope)
         try:
             yield macro
-        except Exception:
+        except BaseException:
             with self.disabled():
                 while macro._commands:
                     macro._commands.pop().undo()

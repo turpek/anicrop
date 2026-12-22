@@ -70,6 +70,8 @@ def _invoke_method(
 class HistoryProxy(Generic[TargetT]):
     """Proxy reativo único guiado por history_spec() e GlobalHistory.run()."""
 
+    _IS_HISTORY_PROXY: bool = True
+
     def __new__(
         cls, target: Any, history: GlobalHistory, registry: ProxyRegistry | None = None
     ):
@@ -100,7 +102,7 @@ class HistoryProxy(Generic[TargetT]):
 
     def __eq__(self, other: Any) -> bool:
         target = object.__getattribute__(self, "_target")
-        other_target = getattr(other, "_target", other)
+        other_target = unwrap_target(other)
         return target is other_target or target == other_target
 
     def __hash__(self) -> int:
@@ -200,18 +202,19 @@ class HistoryProxy(Generic[TargetT]):
     def __setitem__(self, item: Any, value: Any) -> None:
         target = object.__getattribute__(self, "_target")
         history = object.__getattribute__(self, "_history")
+        clean_key = unwrap_target(item)
         clean_val = unwrap_target(value)
         track = resolve_history_spec(type(target)).get("__setitem__")
         if track is None:
-            target[item] = clean_val
+            target[clean_key] = clean_val
             return
         history.run(
-            lambda: target.__setitem__(item, clean_val),
+            lambda: target.__setitem__(clean_key, clean_val),
             cmd_cls=track.command,
             spec_policy=track.policy,
             name="__setitem__",
             target=target,
-            args=(item, clean_val),
+            args=(clean_key, clean_val),
         )
 
     def __delitem__(self, item: Any) -> None:
