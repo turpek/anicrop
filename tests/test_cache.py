@@ -21,7 +21,7 @@ from anicrop.canvas import Canvas
 from anicrop.container import GroupLayer
 from anicrop.edit_layer import EditLayer
 from anicrop.effect import BoundEffect, Effect
-from anicrop.enums import BlendMode, ImageFormat
+from anicrop.enums import BlendMode, ImageFormat, InterpMode
 from anicrop.filter import BlurFilter
 from anicrop.image import Image
 from anicrop.layer import Layer
@@ -1256,3 +1256,54 @@ def test_layer_cache_shared_concurrent_renders_are_thread_safe():
     cache.close()
     for arr in results:
         np.testing.assert_array_equal(arr, ref)
+
+
+def test_layer_cache_invalidates_when_interp_mode_changes():
+    """Ensure changing InterpMode invalidates baked_warp and matches clean uncached output."""
+    checker = np.zeros((32, 32, 4), dtype=np.uint8)
+    checker[::2, ::2] = [255, 0, 0, 255]
+    checker[1::2, 1::2] = [0, 0, 255, 255]
+    checker[..., 3] = 255
+
+    layer = Layer(Image(checker, ImageFormat.RGBA))
+    layer.region = Region.from_rect(20, 20, 32, 32)
+    layer.transform.rotate(23.0).scale(2.0, 2.0)
+
+    canvas = Canvas.from_size(120, 120)
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    out_nearest = renderer.render_scene(
+        [layer], canvas, interp=InterpMode.NEAREST, cache=cache
+    )
+    status = cache.get_state(layer)
+    assert status is not None
+    warp_nearest = status.baked_warp
+    assert warp_nearest is not None
+    assert cache.is_dirty(layer, surface=canvas, interp=InterpMode.NEAREST) is False
+    assert cache.is_dirty(layer, surface=canvas, interp=InterpMode.LANCZOS) is True
+    assert cache.is_dirty(layer, interp=InterpMode.LANCZOS) is True
+
+    # Same interp preserves baked_warp
+    _ = renderer.render_scene(
+        [layer], canvas, interp=InterpMode.NEAREST, cache=cache
+    )
+    assert status.baked_warp is warp_nearest
+
+    # Switching to LANCZOS invalidates baked_warp and matches clean LANCZOS output
+    out_lanczos = renderer.render_scene(
+        [layer], canvas, interp=InterpMode.LANCZOS, cache=cache
+    )
+    ref_lanczos = renderer.render_scene(
+        [layer], canvas, interp=InterpMode.LANCZOS
+    )
+    ref_nearest = renderer.render_scene(
+        [layer], canvas, interp=InterpMode.NEAREST
+    )
+
+    assert status.baked_warp is not warp_nearest
+    np.testing.assert_array_equal(out_nearest[...], ref_nearest[...])
+    np.testing.assert_array_equal(out_lanczos[...], ref_lanczos[...])
+    assert not np.array_equal(out_nearest[...], out_lanczos[...])
+    cache.close()
