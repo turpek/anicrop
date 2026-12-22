@@ -283,7 +283,7 @@ class ExposureEffect(Effect):
 
     @exposure.setter
     def exposure(self, value: float) -> None:
-        self._exposure = float(value)
+        self._exposure = float(np.clip(value, -16.0, 16.0))
 
     @property
     def offset(self) -> float:
@@ -322,13 +322,19 @@ class ExposureEffect(Effect):
             self._exposure == 0.0 and self._offset == 0.0 and self._gamma == 1.0
         ):
             return image
-        color, alpha = unpack_channels_float(image[...], image.format)
+        is_float = np.issubdtype(image.dtype, np.floating)
+        color, alpha = unpack_channels_float(
+            image[...], image.format, clip=not is_float
+        )
         gain = float(2.0**self._exposure)
-        out = np.clip(color * gain + self._offset, 0.0, 1.0)
+        out = color * gain + self._offset
+        out = np.maximum(out, 0.0) if is_float else np.clip(out, 0.0, 1.0)
         if self._gamma != 1.0:
             out = np.power(out, 1.0 / self._gamma)
         return Image(
-            pack_channels_float(out, alpha, image.format, image.dtype),
+            pack_channels_float(
+                out, alpha, image.format, image.dtype, clip=not is_float
+            ),
             image.format,
         )
 
@@ -410,14 +416,11 @@ class HueSaturationEffect(Effect):
             )
 
         rgb = _to_rgb_order(color, image.format)
-        h, s, l = _rgb_to_hsl(rgb)
+        h, s, lum = _rgb_to_hsl(rgb)
         h = (h + self._hue / 360.0) % 1.0
-        if self._saturation >= 0.0:
-            s = np.clip(s * (1.0 + self._saturation), 0.0, 1.0)
-        else:
-            s = np.clip(s * (1.0 + self._saturation), 0.0, 1.0)
+        s = np.clip(s * (1.0 + self._saturation), 0.0, 1.0)
 
-        out_rgb = _hsl_to_rgb(h, s, l)
+        out_rgb = _hsl_to_rgb(h, s, lum)
         if self._lightness > 0.0:
             out_rgb = out_rgb + (1.0 - out_rgb) * self._lightness
         elif self._lightness < 0.0:
@@ -818,12 +821,37 @@ class SharpenEffect(Effect):
             return image
 
         color, alpha = unpack_channels_float(image[...], image.format)
-        eff_sigma = max(0.1, self._radius * _matrix_uniform_scale(matrix))
-        blurred = cv2.GaussianBlur(
-            color, (0, 0), sigmaX=eff_sigma, sigmaY=eff_sigma, borderType=cv2.BORDER_REFLECT_101
-        )
-        if blurred.ndim == 2 and color.ndim == 3:
-            blurred = blurred[..., None]
+        eff_sigma = min(64.0, max(0.1, self._radius * _matrix_uniform_scale(matrix)))
+        if image.format.has_alpha:
+            premul = color * alpha[..., None]
+            blurred_premul = cv2.GaussianBlur(
+                premul,
+                (0, 0),
+                sigmaX=eff_sigma,
+                sigmaY=eff_sigma,
+                borderType=cv2.BORDER_REFLECT_101,
+            )
+            if blurred_premul.ndim == 2 and color.ndim == 3:
+                blurred_premul = blurred_premul[..., None]
+            blurred_alpha = cv2.GaussianBlur(
+                alpha,
+                (0, 0),
+                sigmaX=eff_sigma,
+                sigmaY=eff_sigma,
+                borderType=cv2.BORDER_REFLECT_101,
+            )[..., None]
+            safe_a = np.where(blurred_alpha > 1e-6, blurred_alpha, 1.0)
+            blurred = np.where(blurred_alpha > 1e-6, blurred_premul / safe_a, color)
+        else:
+            blurred = cv2.GaussianBlur(
+                color,
+                (0, 0),
+                sigmaX=eff_sigma,
+                sigmaY=eff_sigma,
+                borderType=cv2.BORDER_REFLECT_101,
+            )
+            if blurred.ndim == 2 and color.ndim == 3:
+                blurred = blurred[..., None]
 
         diff = color - blurred
         if self._threshold > 0.0:

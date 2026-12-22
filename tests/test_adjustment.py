@@ -225,3 +225,36 @@ def test_adjustment_layer_cache_bound_mask_and_undo_redo():
     assert proxy_bound.effect.brightness == pytest.approx(0.3)  # type: ignore[attr-defined]
     doc.history.redo()
     assert proxy_bound.effect.brightness == pytest.approx(-0.3)  # type: ignore[attr-defined]
+
+
+def test_exposure_effect_recovers_hdr_float32_and_clamps_extreme_values():
+    """Valida que ExposureEffect preserva/recupera valores HDR > 1 em float32 e clampa exposure extremo."""
+    hdr = Image(
+        np.full((8, 8, 4), [2.0, 4.0, 0.5, 1.0], dtype=np.float32), ImageFormat.RGBA
+    )
+    out = ExposureEffect(exposure=-1.0).apply(hdr, IDENTITY)
+
+    assert out.dtype == np.float32
+    assert float(out[4, 4, 0]) == pytest.approx(1.0, abs=1e-5)
+    assert float(out[4, 4, 1]) == pytest.approx(2.0, abs=1e-5)
+
+    extreme = ExposureEffect(exposure=2000.0)
+    assert extreme.exposure == 16.0
+    safe_out = extreme.apply(hdr, IDENTITY)
+    assert np.all(np.isfinite(safe_out[...]))
+
+
+def test_sharpen_effect_avoids_transparent_border_halo_and_caps_sigma():
+    """Valida que SharpenEffect nao cria halo escuro em borda transparente e limita sigma em zoom alto."""
+    arr = np.zeros((20, 20, 4), dtype=np.uint8)
+    arr[5:15, 5:15] = [200, 200, 200, 255]
+    img = Image(arr, ImageFormat.RGBA)
+
+    out = SharpenEffect(amount=1.0, radius=2.0).apply(img, IDENTITY)
+
+    # Interior uniforme cercado por pixels transparentes (RGB=0, A=0) nao deve gerar halo claro/escuro
+    np.testing.assert_array_equal(out[5, 5, :3], [200, 200, 200])
+
+    huge_scale = np.diag([500.0, 500.0, 1.0])
+    out_scaled = SharpenEffect(amount=0.5, radius=10.0).apply(img, huge_scale)
+    assert out_scaled.size == (20, 20)
