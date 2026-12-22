@@ -205,30 +205,27 @@ def warp_patch(
     dst: np.ndarray | None = None,
 ) -> np.ndarray | None:
 
-    # 1. Região ideal com a margem do Lanczos (pode ter start negativo)
-    target_region = rect_to_region(
+    # 1. Região projetada na imagem de origem alinhada ao grid inteiro de pixels
+    raw_src = rect_to_region(
         calculate_region_rect(mat_inverse(matrix_global), dest_region)
-    ).expand(all=interp.padding)
-
+    )
+    kernel_pad = interp.padding
+    target_region = raw_src.expand(all=kernel_pad).round_out()
     image_region = Region.from_size(*src_image.size)
 
     if image_region.overlaps(target_region):
-        # 2. Interseção segura recortada da imagem física no NumPy
-        valid_region = image_region & target_region
+        # 2. Margem >= 1px na leitura de pixels reais evita corte por arredondamento (ex: INTER_NEAREST em .5),
+        #    mantendo o padding artificial estritamente proporcional ao kernel (0 para NEAREST)
+        fetch_region = raw_src.expand(all=max(1, kernel_pad)).round_out()
+        valid_region = image_region & fetch_region
+        padded_region = (target_region | valid_region) if kernel_pad > 0 else valid_region
         src_data = src_image[valid_region]
 
-        # 3. Calcula o padding (início e fim) uma única vez
-        pad_x_start, pad_y_start = target_region.offset_to(valid_region).to_int(
-            mode="round"
-        )
+        # 3. Calcula o padding (início e fim) no grid inteiro já normalizado
+        pad_x_start, pad_y_start = padded_region.offset_to(valid_region).to_int()
         pad_x_end, pad_y_end = valid_region.offset_to(
-            target_region, anchor_end=True
-        ).to_int(mode="round")
-
-        pad_x_start = max(0, pad_x_start)
-        pad_y_start = max(0, pad_y_start)
-        pad_x_end = max(0, pad_x_end)
-        pad_y_end = max(0, pad_y_end)
+            padded_region, anchor_end=True
+        ).to_int()
 
         if pad_x_start > 0 or pad_y_start > 0 or pad_x_end > 0 or pad_y_end > 0:
             sh, sw = src_data.shape[:2]
@@ -246,16 +243,16 @@ def warp_patch(
                 buf[pad_y_start:pad_y_start + sh, pad_x_start:pad_x_start + sw] = src_data
             src_data = buf
 
-        # 4. A origem da matriz da sub-imagem mapeada para a regiao de destino
+        # 4. A origem exata de src_data[0, 0] no espaço da imagem de origem é padded_region.top_left
         M_cv2 = calculate_patch_warp_matrix(
             matrix_global,
-            target_region.top_left,
+            padded_region.top_left,
             dest_region.top_left,
             warp_mode=warp_mode,
         )
 
         warp = WARP_MODE.get(warp_mode, warp_affine)
-        dest_size = (int(round(dest_region.width)), int(round(dest_region.height)))
+        dest_size = dest_region.size.to_int()
         return warp(src_data, M_cv2, dest_size, interp, dst=dst, format=src_image.format, auto_pad=False)
 
     return None
@@ -377,12 +374,19 @@ def without_distortion(
     image: Image,
     edit_bbox: Region,
     dst_frame: Region,
-    dst_local: Region,
-    target_dst: np.ndarray | None,
-) -> tuple[Image, Region]:
+    dst: AbstractScratchBuffer | Image | None,
+) -> tuple[Image, Region] | None:
+    """Copia ou cria view sem distorção usando interseção discreta em Region.to_int()."""
+    edit_grid = edit_bbox.to_int()
+    dst_grid = dst_frame.to_int()
+    if not edit_grid.overlaps(dst_grid):
+        return None
 
-    src_view = edit_bbox.overlap_with(dst_frame)
-    if target_dst is not None:
+    src_view = edit_grid.overlap_with(dst_grid)
+    dst_local = dst_grid.overlap_with(edit_grid)
+
+    if dst is not None and dst_local.size != dst_grid.size:
+        target_dst = dst[dst_local]
         np.copyto(target_dst, image[src_view])
         return Image(target_dst, image.format), dst_local
     return image.view(src_view), dst_local
@@ -407,15 +411,17 @@ def render_image(
     if dst_frame is None or not edit_bbox.overlaps(dst_frame):
         return None
 
-    dst_patch = edit_bbox & dst_frame
-    dst_local = dst_patch - dst_frame
+    if not has_distortion(m_render):
+        return without_distortion(image, edit_bbox, dst_frame, dst)
 
-    is_distorted = has_distortion(m_render)
-    needs_buffer = is_distorted or (dst_local.size != dst_frame.size)
-    target_dst = dst[dst_local] if (dst and needs_buffer) else None
+    dst_grid = dst_frame.to_int()
+    patch_grid = (edit_bbox & dst_frame).round_out()
+    if not dst_grid.overlaps(patch_grid):
+        return None
 
-    if not is_distorted:
-        return without_distortion(image, edit_bbox, dst_frame, dst_local, target_dst)
+    aligned_dst_patch = dst_grid & patch_grid
+    aligned_dst_local = dst_grid.overlap_with(aligned_dst_patch)
+    target_dst = dst[aligned_dst_local] if dst is not None else None
 
     # Executa o warp da imagem para a dest_region no espaço de destino
     resolved_warp = (
@@ -424,14 +430,14 @@ def render_image(
         else warp_mode
     )
     pixel_data = warp_patch(
-        image, m_render, dst_patch, resolved_warp, interp, dst=target_dst
+        image, m_render, aligned_dst_patch, resolved_warp, interp, dst=target_dst
     )
 
     if pixel_data is None:
         return None
 
     warped_image = Image(pixel_data, image.format)
-    return warped_image, dst_local
+    return warped_image, aligned_dst_local
 
 
 def render_edit(
@@ -645,7 +651,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             return edit_image.crop() if has_active_post_processing(layer) else edit_image
 
         # 2. Fast-Path: Se o resultado cobre 100% da área de destino, desvincula do scratch buffer via crop
-        if dst_region.size == plan.dst_region.size:  # type: ignore[union-attr]
+        if dst_region.to_int().size == plan.dst_region.to_int().size:  # type: ignore[union-attr]
             return edit_image.crop()
 
         # 3. Patch com distorção ou parcial: Mescla o resultado já obtido dentro de layer_image

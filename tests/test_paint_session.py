@@ -21,6 +21,7 @@ from anicrop import (
     Viewport,
     ViewportRender,
 )
+from anicrop.enums import InterpMode
 
 
 def make_solid(
@@ -353,3 +354,83 @@ def test_paint_session_validation_errors():
     session.cancel()
     with pytest.raises(RuntimeError, match="already been finished"):
         session.begin((40.0, 40.0))
+
+
+@pytest.mark.parametrize(
+    "zoom",
+    [
+        pytest.param(0.25, id="zoom-0.25"),
+        pytest.param(0.5, id="zoom-0.5"),
+        pytest.param(0.7, id="zoom-0.7"),
+        pytest.param(1.0, id="zoom-1.0"),
+        pytest.param(1.128, id="zoom-1.128"),
+        pytest.param(1.5, id="zoom-1.5"),
+        pytest.param(2.0, id="zoom-2.0"),
+    ],
+)
+def test_paint_session_render_patch_matches_full_scene_across_zooms(zoom: float):
+    """Valida que render_patch em multiplos zooms nao falha por broadcast e bate pixel a pixel com render_scene."""
+    doc = Document("t", 800, 600, history=True)
+    lay = doc.add(
+        Layer(
+            Image.new((800, 600), ImageFormat.RGBA, color=(255, 255, 255, 255)),
+            name="L",
+        )
+    )
+    vp = Viewport((960, 818), canvas=doc.canvas)
+    vp.zoom = zoom
+    vp.layout.pin((400, 300))
+    cache = LayerCache()
+    cache.register(doc.stack)
+    sess = doc.paint(lay, Brush(radius=14, color=(233, 84, 62)), viewport=vp)
+    sess.begin(vp.canvas_to_screen((200, 180)))
+
+    for i in range(1, 20):
+        dirty = sess.move(vp.canvas_to_screen((200 + i * 12, 180 + i * 5)))
+        assert dirty is not None
+        assert dirty.x.start.is_integer()
+        assert dirty.y.start.is_integer()
+        assert dirty.width.is_integer()
+        assert dirty.height.is_integer()
+
+        patch = doc.viewport_render.render_patch(
+            doc.stack, vp, dirty, interp=InterpMode.NEAREST, cache=cache
+        )
+        full = doc.viewport_render.render_scene(
+            doc.stack, vp, interp=InterpMode.NEAREST
+        )
+        assert patch is not None
+        np.testing.assert_array_equal(patch[...], full[dirty])
+
+    sess.cancel()
+    cache.close()
+    doc.viewport_render.close()
+    doc.close()
+
+
+def test_render_patch_handles_fractional_view_region_at_half_zoom():
+    """Valida que render_patch aceita view_region fracionaria em zoom 0.5 sem erro de broadcast."""
+    doc = Document("t", 800, 600, history=False)
+    lay = doc.add(
+        Layer(
+            Image.new((800, 600), ImageFormat.RGBA, color=(255, 255, 255, 255)),
+            name="L",
+        )
+    )
+    edit_img = Image.new((158, 82), ImageFormat.RGBA, color=(233, 84, 62, 255))
+    lay.add_edit(edit_img, Region.from_rect(85.0, 85.0, 158.0, 82.0))
+
+    vp = Viewport((960, 818), canvas=doc.canvas)
+    vp.zoom = 0.5
+    vp.layout.pin((400, 300))
+
+    fractional_patch = Region.from_rect(383.5, 327.0, 19.0, 16.5)
+    patch = doc.viewport_render.render_patch(
+        doc.stack, vp, fractional_patch, interp=InterpMode.NEAREST
+    )
+
+    doc.viewport_render.close()
+    doc.close()
+
+    assert patch is not None
+    assert patch.size == (19, 16)
