@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -24,9 +25,14 @@ from anicrop.enums import BlendMode, ImageFormat
 from anicrop.filter import BlurFilter
 from anicrop.image import Image
 from anicrop.layer import Layer
+from anicrop.mask import Mask
 from anicrop.render import CanvasRender, ViewportRender
 from anicrop.spatial import Region
-from anicrop.transform import create_pivot_transform_rel, mat_rotation
+from anicrop.transform import (
+    create_pivot_transform_rel,
+    mat_rotation,
+    mat_translation,
+)
 from anicrop.viewport import Viewport
 
 
@@ -1138,3 +1144,104 @@ def test_layer_cache_invalidates_warp_when_effect_padding_changes():
 
     assert status.baked_warp is not orig_warp
     assert np.array_equal(out_cached[...], out_clean[...])
+
+
+def test_layer_cache_invalidates_when_clip_offset_changes_with_same_clip_size():
+    """Valida que mover camada recortada da borda esquerda para a direita com mesmo clip_size invalida o cache."""
+    data = np.zeros((100, 100, 4), dtype=np.uint8)
+    data[:, :50] = [255, 0, 0, 255]
+    data[:, 50:] = [0, 0, 255, 255]
+    layer = Layer(Image(data, ImageFormat.RGBA))
+    canvas = Canvas.from_size(100, 100)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    # Borda esquerda: mostra 40x100 azul
+    layer.region = Region.from_rect(-60, 0, 100, 100)
+    out_left = renderer.render_scene([layer], canvas, cache=cache)
+    np.testing.assert_array_equal(out_left[50, 20], [0, 0, 255, 255])
+
+    # Borda direita: mesmo clip_size (40x100), mas deve mostrar vermelho
+    layer.region = Region.from_rect(60, 0, 100, 100)
+    assert cache.is_dirty(layer, surface=canvas) is True
+    out_right = renderer.render_scene([layer], canvas, cache=cache)
+    np.testing.assert_array_equal(out_right[50, 80], [255, 0, 0, 255])
+    cache.close()
+
+
+def test_layer_cache_invalidates_on_edit_geometry_and_mask_pixel_mutation():
+    """Valida que mutar region/matrix de EditLayer ou pixels de Mask em BoundEffect invalida LayerCache."""
+    canvas = Canvas.from_size(100, 100)
+    layer = Layer(make_img(60, 60, (255, 0, 0, 255)))
+    mask_img = Image(np.zeros((60, 60, 1), dtype=np.uint8), ImageFormat.GRAY)
+    eff_mask = Mask(mask_img, Region.from_size(60, 60), np.identity(3, dtype=np.float64))
+    layer.effects.add(BoundEffect.from_layer(layer, BlurFilter(2.0), mask=eff_mask))
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = CanvasRender()
+
+    renderer.render_scene([layer], canvas, cache=cache)
+    assert cache.is_dirty(layer, surface=canvas) is False
+
+    # Mutacao de pixels na Mask do BoundEffect
+    eff_mask[10:50, 10:50] = 255
+    assert cache.is_dirty(layer, surface=canvas) is True
+    renderer.render_scene([layer], canvas, cache=cache)
+    assert cache.is_dirty(layer, surface=canvas) is False
+
+    # Mutacao de geometria no EditLayer
+    layer.edits[0]._matrix = mat_translation(5.0, 0.0)
+    assert cache.is_dirty(layer, surface=canvas) is True
+    cache.close()
+
+
+def test_layer_cache_unwraps_cached_views_and_checks_unbaked_static_effects():
+    """Valida unwrap de CachedLayerView/CachedGroupView e deteccao de efeitos estaticos nao assados apos set_baked."""
+    layer = Layer(make_img(30, 30))
+    layer.effects.add(BlurFilter(2.0))
+    group = GroupLayer()
+    group.append(layer)
+
+    cache = LayerCache()
+    cache.register(group)
+    cache.set_baked(layer, make_img(30, 30))
+
+    assert cache.is_dirty(layer) is True
+
+    wrapped_group = cache.wrap(group)
+    assert isinstance(wrapped_group, CachedGroupView)
+    wrapped_layer = wrapped_group[0]
+    assert isinstance(wrapped_layer, CachedLayerView)
+    assert cache.get_state(wrapped_layer) is cache.get_state(layer)
+    assert cache.is_dirty(wrapped_layer) is True
+
+    cache.unregister(wrapped_group)
+    assert cache.get_state(layer) is None
+
+
+def test_layer_cache_shared_concurrent_renders_are_thread_safe():
+    """Valida acesso concorrente a uma mesma instancia de LayerCache sem corrupcao ou excecoes."""
+    canvas = Canvas.from_size(100, 100)
+    layer = Layer(make_img(60, 60, (120, 200, 50, 255)))
+    layer.region = Region.from_rect(20, 20, 60, 60)
+    layer.effects.add(BlurFilter(2.0))
+
+    cache = LayerCache()
+    cache.register(layer)
+    ref = CanvasRender().render_scene([layer], canvas)[...].copy()
+
+    def worker() -> np.ndarray:
+        renderer = CanvasRender()
+        out = renderer.render_scene([layer], canvas, cache=cache)[...].copy()
+        renderer.close()
+        return out
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = [f.result() for f in [pool.submit(worker) for _ in range(8)]]
+
+    cache.close()
+    for arr in results:
+        np.testing.assert_array_equal(arr, ref)

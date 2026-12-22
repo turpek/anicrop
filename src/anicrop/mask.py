@@ -38,6 +38,7 @@ class Mask(EditLayer, Effect):
             image, region, matrix, BlendMode.NORMAL, name, visible=visible
         )
         self.invert = invert
+        self._revision: int = 0
 
     def __copy__(self) -> Mask:
         return self.__class__(
@@ -65,6 +66,7 @@ class Mask(EditLayer, Effect):
         """Retorna estado observável para cache incremental."""
         state = super().cache_state()
         state["invert"] = self.invert
+        state["revision"] = self._revision
         return state
 
     def __getitem__(self, item: Any) -> np.ndarray:
@@ -74,6 +76,7 @@ class Mask(EditLayer, Effect):
     def __setitem__(self, item: Any, value: Any) -> None:
         """Escrita direta na fatia do buffer de imagem da máscara."""
         self._image[item] = value
+        self._revision += 1
 
     def projected_region(self, matrix: np.ndarray) -> Region:
         """Calcula a Region projetada da máscara combinando a matriz externa com a sua matriz local."""

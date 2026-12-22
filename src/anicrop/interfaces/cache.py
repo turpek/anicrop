@@ -37,7 +37,11 @@ class AbstractLayerCache(ABC):
         pass
 
     @abstractmethod
-    def is_dirty(self, layer: AbstractLeafLayer) -> bool:
+    def is_dirty(
+        self,
+        layer: AbstractLeafLayer,
+        surface: SurfaceProtocol | None = None,
+    ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         pass
 
