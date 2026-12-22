@@ -12,7 +12,9 @@ from anicrop import (
     DropShadowEffect,
     EditShape,
     Gradient,
+    GradientOverlayEffect,
     GroupLayer,
+    Image,
     ImageFormat,
     Layer,
     LayerCache,
@@ -20,14 +22,19 @@ from anicrop import (
     Region,
     ShapeKind,
     ShapeLayer,
+    Span,
     StrokeEffect,
     StrokePosition,
+    TextLayer,
     Viewport,
     ViewportRender,
 )
 from anicrop.color import dtype_max_value
-from anicrop.composition import clone_node, clone_shape_layer
+from anicrop.composition import clone_node, clone_shape_layer, clone_text_layer
+from anicrop.geometry import FitGeometry
 from anicrop.interfaces.cache import Cacheable
+from anicrop.layout import global_content_region
+from anicrop.mask import Mask
 from anicrop.shape import ShapeBuffer
 
 
@@ -364,3 +371,58 @@ def test_shape_render_edit_initializes_base_edit_layer_and_readonly_identity():
     assert hasattr(edit, "_region")
     assert hasattr(edit, "_lod_cache")
     assert edit.local_matrix.flags.writeable is False
+
+
+def test_clone_shape_and_text_layers_preserve_fit_geometry_and_isolate_gradient_overlay():
+    """Valida que clone_shape_layer e clone_text_layer preservam FitGeometry e isolam GradientOverlayEffect."""
+    grad = Gradient.linear([(0.0, (255, 0, 0)), (1.0, (0, 0, 255))], angle=30.0)
+    shape_layer = ShapeLayer(EditShape.rect(100, 100))
+    shape_layer.layout.fit(Region.from_rect(20, 30, 60, 50))
+    shape_layer.effects.add(GradientOverlayEffect(grad))
+
+    cloned_shape = clone_shape_layer(shape_layer)
+    assert isinstance(cloned_shape.control.frame, FitGeometry)
+    assert cloned_shape.global_region == shape_layer.global_region
+    cloned_shape.effects[0].gradient.angle = 120.0
+    assert shape_layer.effects[0].gradient.angle == 30.0
+
+    text_layer = TextLayer("FitMe", font_size=24)
+    text_layer.layout.fit(Region.from_rect(10, 15, 80, 40))
+    cloned_text = clone_text_layer(text_layer)
+    assert isinstance(cloned_text.control.frame, FitGeometry)
+    assert cloned_text.global_region == text_layer.global_region
+
+
+def test_shape_layer_x_y_span_is_renderable_rasterize_and_global_content_region():
+    """Valida Span em x/y, is_renderable em forma vazia, rasterize (visible/Mask) e global_content_region recortado."""
+    empty_shape = ShapeLayer(EditShape.rect(40, 40, fill=None, stroke_width=0.0))
+    assert empty_shape.is_renderable is False
+
+    layer = ShapeLayer(EditShape.rect(100, 100, fill=(255, 0, 0, 255)))
+    assert isinstance(layer.x, Span)
+    assert isinstance(layer.y, Span)
+    layer.x = 25
+    layer.y = 35
+    assert layer.region.top_left == (25.0, 35.0)
+
+    # Caixa fixa menor que o tamanho natural recorta global_content_region
+    fixed_layer = ShapeLayer(
+        EditShape.rect(100, 100, fill=(255, 0, 0, 255)),
+        region=Region.from_rect(10, 20, 40, 50),
+    )
+    assert global_content_region(fixed_layer) == Region.from_rect(10, 20, 40, 50)
+
+    # rasterize preserva visible=False e isola Mask na pilha de efeitos
+    layer.visible = False
+    eff_mask = Mask(
+        Image(np.full((20, 20, 1), 255, dtype=np.uint8), ImageFormat.GRAY),
+        Region.from_size(20, 20),
+        np.identity(3, dtype=np.float64),
+    )
+    layer.effects.add(eff_mask)
+    raster = layer.rasterize()
+
+    assert raster.visible is False
+    assert raster.effects[0] is not eff_mask
+    assert raster.effects[0].image is not eff_mask.image
+    layer.close()

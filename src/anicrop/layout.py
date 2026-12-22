@@ -99,7 +99,11 @@ def global_content_region(
             local_roi = item.local_content_region()
             if local_roi is None:
                 return
-            rect = calculate_region_rect(item.control.frame_matrix, local_roi)
+            visible_box = Region.from_size(*item.region.size)
+            if not local_roi.overlaps(visible_box):
+                return
+            clipped_roi = local_roi & visible_box
+            rect = calculate_region_rect(item.control.frame_matrix, clipped_roi)
             yield Region.from_rect(*rect)
         else:
             for child in item:  # type: ignore[union-attr]

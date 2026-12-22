@@ -20,15 +20,9 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault("VIPS_WARNING", "0")
 
 try:
-    _stderr_fd = os.dup(2)
-    with open(os.devnull, "w") as _devnull:
-        os.dup2(_devnull.fileno(), 2)
-        try:
-            import pyvips  # type: ignore[import-untyped]
-        finally:
-            os.dup2(_stderr_fd, 2)
-            os.close(_stderr_fd)
-except Exception:
+    import pyvips  # type: ignore[import-untyped]
+except (ImportError, OSError) as exc:
+    logger.debug("pyvips unavailable: %s", exc)
     pyvips = None
 
 
@@ -137,6 +131,8 @@ def _vips_convert_to_requested_format(
             return gray.bandjoin(vips_img[1])
         elif bands == 3:
             return vips_img.bandjoin(opaque_val)
+        elif bands > 4:
+            return vips_img.extract_band(0, n=4)
         return vips_img
 
     elif target_format == ImageFormat.RGB:
@@ -440,31 +436,41 @@ class VipsStreamingBuffer(AbstractImageBuffer):
                     f"Índices de VipsStreamingBuffer devem ser slices, recebeu: {type(slice_y)}, {type(slice_x)}"
                 )
 
-            y_start = 0 if slice_y.start is None else int(round(slice_y.start))
-            y_stop = self.shape[0] if slice_y.stop is None else int(round(slice_y.stop))
-            x_start = 0 if slice_x.start is None else int(round(slice_x.start))
-            x_stop = self.shape[1] if slice_x.stop is None else int(round(slice_x.stop))
+            y_start, y_stop, y_step = slice_y.indices(self._vimg.height)
+            x_start, x_stop, x_step = slice_x.indices(self._vimg.width)
 
-            valid_x0 = max(0, min(x_start, self._vimg.width))
-            valid_x1 = max(0, min(x_stop, self._vimg.width))
-            valid_y0 = max(0, min(y_start, self._vimg.height))
-            valid_y1 = max(0, min(y_stop, self._vimg.height))
+            y_range = range(y_start, y_stop, y_step)
+            x_range = range(x_start, x_stop, x_step)
+
+            if len(y_range) == 0 or len(x_range) == 0:
+                empty = np.zeros(
+                    (len(y_range), len(x_range), self._vimg.bands), dtype=self.dtype
+                )
+                return empty[:, :, key[2]] if len(key) >= 3 else empty
+
+            valid_y0 = min(y_range[0], y_range[-1])
+            valid_y1 = max(y_range[0], y_range[-1]) + 1
+            valid_x0 = min(x_range[0], x_range[-1])
+            valid_x1 = max(x_range[0], x_range[-1]) + 1
 
             w = valid_x1 - valid_x0
             h = valid_y1 - valid_y0
 
-            if w <= 0 or h <= 0:
-                out_channels = self._vimg.bands
-                if len(key) >= 3 and isinstance(key[2], slice):
-                    c_slice = key[2]
-                    c_start = 0 if c_slice.start is None else c_slice.start
-                    c_stop = out_channels if c_slice.stop is None else c_slice.stop
-                    out_channels = max(0, c_stop - c_start)
-                return np.zeros((0, 0, out_channels), dtype=self.dtype)
-
             cropped = self._vimg.crop(valid_x0, valid_y0, w, h)
             mem = cropped.write_to_memory()
             arr = np.frombuffer(mem, dtype=self.dtype).reshape((h, w, self._vimg.bands))
+
+            rel_y = slice(
+                None if y_step > 0 else h - 1,
+                None,
+                y_step,
+            )
+            rel_x = slice(
+                None if x_step > 0 else w - 1,
+                None,
+                x_step,
+            )
+            arr = arr[rel_y, rel_x]
 
             if len(key) >= 3:
                 return arr[:, :, key[2]]

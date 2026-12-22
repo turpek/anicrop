@@ -16,6 +16,7 @@ from anicrop.edit_layer import EDIT_LAYER_MAP, EditLayer
 from anicrop.effect import BoundEffect
 from anicrop.enums import BlendMode, ImageFormat, InterpMode
 from anicrop.frame import calculate_effective_region
+from anicrop.geometry import FitGeometry
 from anicrop.history import AtomicPolicy, Track
 from anicrop.image import Image
 from anicrop.layer import Layer
@@ -104,7 +105,7 @@ def clone_layer(layer: Layer) -> Layer:
 def clone_text_layer(layer: TextLayer) -> TextLayer:
     """Creates a deep, decoupled copy of a TextLayer preserving EditText, box mode, mask and effects."""
     cloned_edit_text = copy.copy(layer.edit_text)
-    if layer.is_auto_size:
+    if layer.is_auto_size or isinstance(layer.control.frame, FitGeometry):
         cloned = TextLayer(
             cloned_edit_text,
             opacity=layer.opacity,
@@ -113,7 +114,10 @@ def clone_text_layer(layer: TextLayer) -> TextLayer:
             format=layer.format,
             renderer=layer._renderer_spec,
         )
-        cloned.region = layer.region
+        cloned.control.base._region = layer.base.region
+        cloned.control.frame._region = layer.base.region
+        if isinstance(layer.control.frame, FitGeometry):
+            cloned.control.set_strategy(FitGeometry(cloned, layer.control.frame.region))
     else:
         cloned = TextLayer(
             cloned_edit_text,
@@ -138,7 +142,7 @@ def clone_text_layer(layer: TextLayer) -> TextLayer:
 def clone_shape_layer(layer: ShapeLayer) -> ShapeLayer:
     """Creates a deep, decoupled copy of a ShapeLayer preserving EditShape, box mode, mask and effects."""
     cloned_shape = copy.copy(layer.edit_shape)
-    if layer.is_auto_size:
+    if layer.is_auto_size or isinstance(layer.control.frame, FitGeometry):
         cloned = ShapeLayer(
             cloned_shape,
             opacity=layer.opacity,
@@ -146,7 +150,10 @@ def clone_shape_layer(layer: ShapeLayer) -> ShapeLayer:
             name=layer.name,
             format=layer.format,
         )
-        cloned.region = layer.region
+        cloned.control.base._region = layer.base.region
+        cloned.control.frame._region = layer.base.region
+        if isinstance(layer.control.frame, FitGeometry):
+            cloned.control.set_strategy(FitGeometry(cloned, layer.control.frame.region))
     else:
         cloned = ShapeLayer(
             cloned_shape,

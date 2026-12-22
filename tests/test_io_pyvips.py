@@ -395,3 +395,21 @@ def test_pyvips_write_applies_save_options_dpi(temp_dir: Path):
 
     assert round(reloaded.xres * 25.4) == 300
     assert round(reloaded.yres * 25.4) == 300
+
+
+def test_vips_streaming_buffer_handles_step_negative_slices_and_empty_scalar_channel(
+    temp_dir: Path,
+):
+    """Valida que VipsStreamingBuffer respeita step, indices negativos e canal escalar em slice vazio."""
+    img_path = temp_dir / "grid.png"
+    arr = np.arange(10 * 10 * 4, dtype=np.uint8).reshape((10, 10, 4))
+    PyvipsBackend().write(img_path, arr, ImageFormat.RGBA)
+
+    sb = VipsStreamingBuffer(img_path, target_format=ImageFormat.RGBA)
+
+    np.testing.assert_array_equal(sb[::2, ::2], arr[::2, ::2])
+    np.testing.assert_array_equal(sb[::-2, ::-3], arr[::-2, ::-3])
+    np.testing.assert_array_equal(sb[-2:, -3:], arr[-2:, -3:])
+    np.testing.assert_array_equal(sb[1:6:2, 2:9:3, 0], arr[1:6:2, 2:9:3, 0])
+    assert sb[2:2, 0:5, 0].shape == (0, 5)
+    assert sb[2:2, 0:5].shape == (0, 5, 4)

@@ -294,8 +294,18 @@ class ScratchDiskManager:
         np.save(file_path, array)
         return file_id
 
+    def _resolve_safe_path(self, file_id: str) -> Path:
+        """Valida que file_id resolve estritamente dentro do diretório do workspace."""
+        ws_root = self.workspace_path.resolve()
+        candidate = (ws_root / file_id).resolve()
+        if not candidate.is_relative_to(ws_root):
+            raise ValueError(
+                f"Invalid file_id '{file_id}': path escapes workspace directory."
+            )
+        return candidate
+
     def load_array(self, file_id: str) -> np.ndarray:
-        file_path = self.workspace_path / file_id
+        file_path = self._resolve_safe_path(file_id)
         if not file_path.exists():
             raise FileNotFoundError(f"Array {file_id} já foi limpo ou perdido.")
 
@@ -304,7 +314,7 @@ class ScratchDiskManager:
     def delete_array(self, file_id: str) -> None:
         if self._workspace_path is None:
             return
-        file_path = self._workspace_path / file_id
+        file_path = self._resolve_safe_path(file_id)
         if file_path.exists():
             file_path.unlink()
 
