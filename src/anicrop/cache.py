@@ -9,7 +9,7 @@ import numpy as np
 from anicrop.container import BaseLayer, Container, GroupLayer
 from anicrop.edit_layer import EditStack
 from anicrop.effect import BoundEffect, Effect, EffectStack
-from anicrop.frame import expand_bounds
+from anicrop.frame import clip_to_discrete_grid, expand_bounds
 from anicrop.interfaces.cache import AbstractLayerCache, Cacheable
 from anicrop.interfaces.container import AbstractGroupLayer
 from anicrop.interfaces.layer import AbstractLeafLayer
@@ -109,7 +109,10 @@ def _resolve_layer_bounds_on_surface(
 
 
 def _compute_surface_key(
-    layer: AbstractLeafLayer, surface: SurfaceProtocol | None
+    layer: AbstractLeafLayer,
+    surface: SurfaceProtocol | None,
+    *,
+    clip_canvas: bool = False,
 ) -> tuple[tuple[float, float, float, float], Region | None]:
     """Extrai escala da câmera (Viewport) e região relativa de recorte (offset + tamanho) na superfície."""
     if surface is None:
@@ -129,6 +132,13 @@ def _compute_surface_key(
         )
         bounds, m_total = _resolve_layer_bounds_on_surface(layer, surface)
         effective_view: Region | None = Region.from_size(*vp.size)
+        if clip_canvas and effective_view is not None:
+            canvas_rect = vp.canvas_screen_region
+            effective_view = (
+                clip_to_discrete_grid(effective_view & canvas_rect, effective_view)
+                if effective_view.overlaps(canvas_rect)
+                else None
+            )
         if has_clip_mask and mask is not None and effective_view is not None:
             proj = expand_bounds(mask.projected_region(m_total), layer, m_total)
             effective_view = (
@@ -162,9 +172,13 @@ def _compute_render_key(
     layer: AbstractLeafLayer,
     surface: SurfaceProtocol | None,
     interp: InterpMode | None = None,
+    *,
+    clip_canvas: bool = False,
 ) -> RenderKey:
     """Calcula a assinatura completa de saída/geometria que governa o baked_warp."""
-    view_scale, clip_size = _compute_surface_key(layer, surface)
+    view_scale, clip_size = _compute_surface_key(
+        layer, surface, clip_canvas=clip_canvas
+    )
     padding_matrix = _resolve_padding_matrix(layer, surface)
     return (
         layer.global_region.size,
@@ -477,6 +491,8 @@ def _build_cached_view(
     status: LayerFrameState,
     surface: SurfaceProtocol | None = None,
     interp: InterpMode | None = None,
+    *,
+    clip_canvas: bool = False,
 ) -> CachedLayerView:
     """Constrói uma CachedLayerView isolada para a camada sem mutar a Layer real."""
     view_bg_calls = [0]
@@ -484,7 +500,9 @@ def _build_cached_view(
 
     with status._lock:
         effective_interp = interp if interp is not None else status.baked_interp
-        render_key = _compute_render_key(layer, surface, interp=effective_interp)
+        render_key = _compute_render_key(
+            layer, surface, interp=effective_interp, clip_canvas=clip_canvas
+        )
         status.background_calls = 0
 
         # 1. Distorção 2x2 e assinatura de saída (size, offset, format, dtype, viewport zoom, clip)
@@ -737,6 +755,8 @@ class LayerCache(AbstractLayerCache):
         effective_region: Region | None = None,
         surface: SurfaceProtocol | None = None,
         interp: InterpMode | None = None,
+        *,
+        clip_canvas: bool = False,
     ) -> Any:
         """Retorna view/sequência cacheada para Layer, GroupLayer, Container ou Sequence."""
         with self._lock:
@@ -756,14 +776,22 @@ class LayerCache(AbstractLayerCache):
                 status = self._states[raw]
                 with status._lock:
                     return _build_cached_view(
-                        raw, status, surface=surface, interp=interp
+                        raw,
+                        status,
+                        surface=surface,
+                        interp=interp,
+                        clip_canvas=clip_canvas,
                     )
 
             if isinstance(raw, GroupLayer):
                 children = list(raw)
                 wrapped = [
                     self.wrap(
-                        child, effective_region, surface=surface, interp=interp
+                        child,
+                        effective_region,
+                        surface=surface,
+                        interp=interp,
+                        clip_canvas=clip_canvas,
                     )
                     for child in children
                 ]
@@ -777,7 +805,11 @@ class LayerCache(AbstractLayerCache):
                 items = list(raw)
                 wrapped = [
                     self.wrap(
-                        item, effective_region, surface=surface, interp=interp
+                        item,
+                        effective_region,
+                        surface=surface,
+                        interp=interp,
+                        clip_canvas=clip_canvas,
                     )
                     for item in items
                 ]
@@ -792,6 +824,8 @@ class LayerCache(AbstractLayerCache):
         layer: AbstractLeafLayer,
         surface: SurfaceProtocol | None = None,
         interp: InterpMode | None = None,
+        *,
+        clip_canvas: bool = False,
     ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         with self._lock:
@@ -833,7 +867,10 @@ class LayerCache(AbstractLayerCache):
                     )
                     if (
                         _compute_render_key(
-                            target, surface, interp=effective_interp
+                            target,
+                            surface,
+                            interp=effective_interp,
+                            clip_canvas=clip_canvas,
                         )
                         != status.baked_render_key
                     ):
