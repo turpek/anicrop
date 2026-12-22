@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Callable, Sequence
 
 if TYPE_CHECKING:
     from anicrop.interfaces.cache import AbstractLayerCache
+    from anicrop.viewport import Viewport
 
 import cv2
 import numpy as np
@@ -19,6 +20,7 @@ from anicrop.frame import (
     BaseFrame,
     CanvasFrame,
     SurfaceProtocol,
+    ViewportCanvasFrame,
     ViewportFrame,
     calculate_effective_region,
     clip_to_discrete_grid,
@@ -786,6 +788,8 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         effective_region: Region | None = None,
         dst: Image | None = None,
         clear: bool = True,
+        frame_cls: type[BaseFrame] | None = None,
+        clip_canvas: bool = False,
     ) -> Image:
         """Prepare target buffer, traverse scene (full or patch), and blend into destination."""
         if dst is not None:
@@ -800,12 +804,32 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
                 dtype=surface.dtype,
             )
 
+        resolved_frame_cls = self.frame_cls if frame_cls is None else frame_cls
         with freeze_geometry(container):
             if cache is None:
                 render_nodes = container
             elif effective_region is not None:
+                if clip_canvas:
+                    render_nodes = cache.wrap(
+                        container,
+                        effective_region,
+                        surface=surface,
+                        interp=interp,
+                        clip_canvas=True,
+                    )
+                else:
+                    render_nodes = cache.wrap(
+                        container,
+                        effective_region,
+                        surface=surface,
+                        interp=interp,
+                    )
+            elif clip_canvas:
                 render_nodes = cache.wrap(
-                    container, effective_region, surface=surface, interp=interp
+                    container,
+                    surface=surface,
+                    interp=interp,
+                    clip_canvas=True,
                 )
             else:
                 render_nodes = cache.wrap(
@@ -814,12 +838,44 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             traverser = SceneTraverser(
                 self,
                 surface,
-                self.frame_cls,
+                resolved_frame_cls,
                 interp=interp,
                 target_size=self._target_size,
             )
             images = traverser.traverse(render_nodes, effective_region)
             return blend_rendered_images(reversed(images), composition)
+
+    def _render_scene(
+        self,
+        container: Sequence[BaseLayer] | Container,
+        surface: SurfaceProtocol,
+        format: ImageFormat,
+        interp: InterpMode,
+        cache: AbstractLayerCache | None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
+        frame_cls: type[BaseFrame] | None = None,
+        clip_canvas: bool = False,
+    ) -> Image:
+        if dst is not None:
+            expected_size = self._surface_region(surface).to_int().size.to_int()
+            if dst.size != expected_size:
+                raise ValueError(
+                    f"Expected dst size {expected_size}, got {dst.size}."
+                )
+        return self._compose(
+            container,
+            surface,
+            surface.size,
+            format,
+            interp,
+            cache,
+            dst=dst,
+            clear=clear,
+            frame_cls=frame_cls,
+            clip_canvas=clip_canvas,
+        )
 
     def render_scene(
         self,
@@ -832,16 +888,9 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         dst: Image | None = None,
         clear: bool = True,
     ) -> Image:
-        if dst is not None:
-            expected_size = self._surface_region(surface).to_int().size.to_int()
-            if dst.size != expected_size:
-                raise ValueError(
-                    f"Expected dst size {expected_size}, got {dst.size}."
-                )
-        return self._compose(
+        return self._render_scene(
             container,
             surface,
-            surface.size,
             format,
             interp,
             cache,
@@ -874,17 +923,19 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             f"got {dst.size}."
         )
 
-    def render_patch(
+    def _render_patch(
         self,
         container: Sequence[BaseLayer] | Container,
         surface: SurfaceProtocol,
         view_region: Region,
-        format: ImageFormat = ImageFormat.RGBA,
-        interp: InterpMode = InterpMode.LANCZOS,
-        cache: AbstractLayerCache | None = None,
+        format: ImageFormat,
+        interp: InterpMode,
+        cache: AbstractLayerCache | None,
         *,
         dst: Image | None = None,
         clear: bool = True,
+        frame_cls: type[BaseFrame] | None = None,
+        clip_canvas: bool = False,
     ) -> Image | None:
         surf_region = self._surface_region(surface)
         if not surf_region.overlaps(view_region):
@@ -910,6 +961,31 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             cache,
             effective_region=effective_region,
             dst=target_dst,
+            clear=clear,
+            frame_cls=frame_cls,
+            clip_canvas=clip_canvas,
+        )
+
+    def render_patch(
+        self,
+        container: Sequence[BaseLayer] | Container,
+        surface: SurfaceProtocol,
+        view_region: Region,
+        format: ImageFormat = ImageFormat.RGBA,
+        interp: InterpMode = InterpMode.LANCZOS,
+        cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
+    ) -> Image | None:
+        return self._render_patch(
+            container,
+            surface,
+            view_region,
+            format,
+            interp,
+            cache,
+            dst=dst,
             clear=clear,
         )
 
@@ -993,3 +1069,41 @@ class ViewportRender(BaseRenderer[ViewportFrame]):
     def _surface_region(self, surface: SurfaceProtocol) -> Region:
         """Retorna a região de tela da Viewport em coordenadas de saída (0, 0, w, h)."""
         return Region.from_size(*surface.size)
+
+    def render_canvas(
+        self,
+        container: Sequence[BaseLayer] | Container,
+        viewport: Viewport,
+        view_region: Region | None = None,
+        format: ImageFormat = ImageFormat.RGBA,
+        interp: InterpMode = InterpMode.LANCZOS,
+        cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
+    ) -> Image | None:
+        """Render the scene clipped to the Canvas bounds using ViewportCanvasFrame."""
+        if view_region is not None:
+            return self._render_patch(
+                container,
+                viewport,
+                view_region,
+                format,
+                interp,
+                cache,
+                dst=dst,
+                clear=clear,
+                frame_cls=ViewportCanvasFrame,
+                clip_canvas=True,
+            )
+        return self._render_scene(
+            container,
+            viewport,
+            format,
+            interp,
+            cache,
+            dst=dst,
+            clear=clear,
+            frame_cls=ViewportCanvasFrame,
+            clip_canvas=True,
+        )

@@ -338,6 +338,27 @@ class ViewportFrame(BaseFrame):
         return Region.from_size(*self.viewport.size)
 
 
+class ViewportCanvasFrame(ViewportFrame):
+    """ViewportFrame that clips layer rendering to the projected Canvas bounds."""
+
+    def _effective_view(
+        self,
+        surface_region: Region,
+        view_region: Region | None,
+        base: BaseLayer,
+        matrix: np.ndarray,
+    ) -> Region | None:
+        canvas_region = self.viewport.canvas_screen_region
+        if not surface_region.overlaps(canvas_region):
+            return None
+        clipped_surface = clip_to_discrete_grid(
+            surface_region & canvas_region, surface_region
+        )
+        if clipped_surface is None:
+            return None
+        return super()._effective_view(clipped_surface, view_region, base, matrix)
+
+
 class CanvasFrame(BaseFrame):
     def __init__(
         self,

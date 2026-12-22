@@ -34,6 +34,8 @@ class AbstractLayerCache(ABC):
         effective_region: Region | None = None,
         surface: SurfaceProtocol | None = None,
         interp: InterpMode | None = None,
+        *,
+        clip_canvas: bool = False,
     ) -> Any:
         """Retorna view/sequência cacheada na entrada da renderização sem mutar os nós originais."""
         pass
@@ -44,6 +46,8 @@ class AbstractLayerCache(ABC):
         layer: AbstractLeafLayer,
         surface: SurfaceProtocol | None = None,
         interp: InterpMode | None = None,
+        *,
+        clip_canvas: bool = False,
     ) -> bool:
         """Verifica se a camada precisa ser renderizada do zero."""
         pass

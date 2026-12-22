@@ -5,7 +5,13 @@ from anicrop.canvas import Canvas
 from anicrop.interfaces.canvas import AbstractCanvas
 from anicrop.layout import ViewportLayoutStrategy
 from anicrop.spatial import Point, Region, rect_to_region
-from anicrop.transform import calculate_new_rect, mat_inverse, mat_pivot, mat_translation
+from anicrop.transform import (
+    calculate_new_rect,
+    calculate_region_rect,
+    mat_inverse,
+    mat_pivot,
+    mat_translation,
+)
 from anicrop.type import Scale, ScaleInput
 
 
@@ -54,6 +60,13 @@ class Viewport:
     def canvas_size(self) -> Point:
         """Retorna a dimensão do Canvas atual em tempo real."""
         return self._canvas.size
+
+    @property
+    def canvas_screen_region(self) -> Region:
+        """Return the Canvas bounds projected into Viewport screen coordinates."""
+        return rect_to_region(
+            calculate_region_rect(self.view_matrix, self._canvas.region)
+        )
 
     @property
     def size(self) -> Point:

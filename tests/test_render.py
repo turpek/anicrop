@@ -1784,3 +1784,109 @@ def test_render_patch_subpixel_edge_culling_and_interior_allocation():
     assert culled is None
     assert interior is not None
     assert interior.size == (1, 10)
+
+
+def test_viewport_canvas_screen_region_matches_projected_corners():
+    """Ensure Viewport.canvas_screen_region matches canvas_to_screen of the canvas corners."""
+    canvas = Canvas.from_size(400, 200)
+    vp = Viewport((800, 600), canvas=canvas)
+    vp.zoom = 0.5
+    vp.layout.pin((200, 100))
+
+    screen_reg = vp.canvas_screen_region
+    tl = vp.canvas_to_screen(canvas.region.top_left)
+    br = vp.canvas_to_screen(canvas.region.bottom_right)
+
+    assert screen_reg == Region.from_rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
+
+
+def test_viewport_render_canvas_clips_scene_to_canvas_and_returns_viewport_size():
+    """Ensure render_canvas clips overflowing layers to canvas bounds and returns a Viewport-sized Image."""
+    canvas = Canvas.from_size(100, 100)
+    vp = Viewport((200, 200), canvas=canvas, bg_color=(40, 40, 40, 255))
+    vp.layout.pin((50, 50))
+
+    # Layer shifted +50px right overflows Canvas right edge (canvas sits at x=50..150 on screen)
+    layer = make_layer(100, 100, color=(255, 0, 0, 255))
+    layer.transform.translate(50, 0)
+
+    out = ViewportRender().render_canvas([layer], vp, interp=InterpMode.NEAREST)
+
+    assert out is not None
+    assert out.size == (200, 200)
+    # Left half of Canvas uncovered -> viewport bg_color
+    np.testing.assert_array_equal(out[100, 60], [40, 40, 40, 255])
+    # Right half of Canvas covered by layer -> red
+    np.testing.assert_array_equal(out[100, 125], [255, 0, 0, 255])
+    # Outside right edge of Canvas (x=165) -> clipped cleanly to viewport bg_color
+    np.testing.assert_array_equal(out[100, 165], [40, 40, 40, 255])
+
+
+def test_viewport_render_canvas_preserves_backdrop_with_dst_clear_false_and_dirty_rect():
+    """Ensure render_canvas respects clear=False on a pre-filled dst buffer and clips dirty_rect updates."""
+    canvas = Canvas.from_size(100, 100)
+    vp = Viewport((200, 200), canvas=canvas, bg_color=(40, 40, 40, 255))
+    vp.layout.pin((50, 50))
+
+    layer = make_layer(100, 100, color=(0, 200, 0, 255))
+    layer.transform.translate(50, 0)
+
+    # Pre-filled Stage 1 buffer: gray outside canvas, checkerboard stand-in (220) inside canvas (50..150)
+    scene_buf = Image.new((200, 200), ImageFormat.RGBA, color=(40, 40, 40, 255))
+    scene_buf.view(vp.canvas_screen_region).fill((220, 220, 220, 255))
+
+    renderer = ViewportRender()
+    out = renderer.render_canvas(
+        [layer], vp, interp=InterpMode.NEAREST, dst=scene_buf, clear=False
+    )
+
+    assert out is scene_buf
+    # Left half of Canvas keeps Stage 1 backdrop (220)
+    np.testing.assert_array_equal(scene_buf[100, 70], [220, 220, 220, 255])
+    # Right half of Canvas has green layer
+    np.testing.assert_array_equal(scene_buf[100, 125], [0, 200, 0, 255])
+    # Pasteboard outside Canvas stays gray (40)
+    np.testing.assert_array_equal(scene_buf[100, 170], [40, 40, 40, 255])
+
+    # Dirty rect straddling the right Canvas border (130..180)
+    dirty_buf = Image.new((200, 200), ImageFormat.RGBA, color=(40, 40, 40, 255))
+    dirty_buf.view(vp.canvas_screen_region).fill((220, 220, 220, 255))
+    patch_out = renderer.render_canvas(
+        [layer],
+        vp,
+        view_region=Region.from_rect(130, 80, 50, 40),
+        interp=InterpMode.NEAREST,
+        dst=dirty_buf,
+        clear=False,
+    )
+
+    assert patch_out is not None
+    assert patch_out.size == (50, 40)
+    # Inside canvas within dirty_rect -> green
+    np.testing.assert_array_equal(dirty_buf[100, 140], [0, 200, 0, 255])
+    # Outside canvas within dirty_rect -> stays gray (not overwritten by overflowing layer)
+    np.testing.assert_array_equal(dirty_buf[100, 165], [40, 40, 40, 255])
+    # Inside canvas outside dirty_rect -> untouched backdrop
+    np.testing.assert_array_equal(dirty_buf[60, 125], [220, 220, 220, 255])
+
+
+def test_viewport_render_canvas_handles_dirty_rect_outside_canvas_and_offscreen():
+    """Ensure render_canvas clears outside-canvas dirty_rects without error and returns None when offscreen."""
+    canvas = Canvas.from_size(100, 100)
+    vp = Viewport((200, 200), canvas=canvas, bg_color=(30, 30, 30, 255))
+    vp.layout.pin((50, 50))
+    layer = make_layer(100, 100, color=(255, 0, 0, 255))
+
+    renderer = ViewportRender()
+    # Dirty rect completely inside gray pasteboard (x=0..30, canvas is at 50..150)
+    pasteboard_patch = renderer.render_canvas(
+        [layer], vp, view_region=Region.from_rect(0, 0, 30, 30), interp=InterpMode.NEAREST
+    )
+    offscreen_patch = renderer.render_canvas(
+        [layer], vp, view_region=Region.from_rect(250, 250, 20, 20)
+    )
+
+    assert pasteboard_patch is not None
+    assert pasteboard_patch.size == (30, 30)
+    np.testing.assert_array_equal(pasteboard_patch[10, 10], [30, 30, 30, 255])
+    assert offscreen_patch is None

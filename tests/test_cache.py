@@ -1353,3 +1353,41 @@ def test_layer_cache_wrap_uses_screen_space_bounds_for_viewport_patch():
     assert cache.get_state(inside).baked_warp is not None  # type: ignore[union-attr]
     assert cache.get_state(clipped).baked_warp is None  # type: ignore[union-attr]
     cache.close()
+
+
+def test_layer_cache_supports_render_canvas_hits_and_invalidates_against_render_scene():
+    """Ensure render_canvas caches canvas-clipped layers and invalidates when switching to unclipped render_scene."""
+    canvas = Canvas.from_size(100, 100)
+    vp = Viewport((200, 200), canvas=canvas, bg_color=(40, 40, 40, 255))
+    vp.layout.pin((50, 50))
+
+    layer = Layer(make_img(100, 100, (255, 0, 0, 255)))
+    layer.transform.translate(50, 0)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = ViewportRender()
+
+    first_canvas = renderer.render_canvas(
+        [layer], vp, interp=InterpMode.NEAREST, cache=cache
+    )
+    status = cache.get_state(layer)
+    assert status is not None
+    baked_canvas = status.baked_warp
+    assert baked_canvas is not None
+    assert cache.is_dirty(layer, surface=vp, interp=InterpMode.NEAREST, clip_canvas=True) is False
+    assert cache.is_dirty(layer, surface=vp, interp=InterpMode.NEAREST, clip_canvas=False) is True
+
+    # Second render_canvas reuses baked_warp
+    _ = renderer.render_canvas([layer], vp, interp=InterpMode.NEAREST, cache=cache)
+    assert status.baked_warp is baked_canvas
+
+    # Switching to unclipped render_scene invalidates and renders the overflowing region
+    unclipped = renderer.render_scene(
+        [layer], vp, interp=InterpMode.NEAREST, cache=cache
+    )
+    assert first_canvas is not None
+    assert status.baked_warp is not baked_canvas
+    np.testing.assert_array_equal(first_canvas[100, 165], [40, 40, 40, 255])
+    np.testing.assert_array_equal(unclipped[100, 165], [255, 0, 0, 255])
+    cache.close()
