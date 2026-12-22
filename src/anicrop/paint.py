@@ -41,9 +41,29 @@ if TYPE_CHECKING:
 def _transform_point(matrix: np.ndarray, x: float, y: float) -> tuple[float, float]:
     """Aplica uma matriz homogênea 3x3 a um ponto 2D."""
     w = float(matrix[2, 0] * x + matrix[2, 1] * y + matrix[2, 2])
+    if abs(w) <= 1e-9:
+        raise ValueError(
+            "Degenerate projective transformation: homogeneous coordinate w is zero."
+        )
     tx = float(matrix[0, 0] * x + matrix[0, 1] * y + matrix[0, 2]) / w
     ty = float(matrix[1, 0] * x + matrix[1, 1] * y + matrix[1, 2]) / w
     return tx, ty
+
+
+def _quad_selection_from_region(
+    matrix: np.ndarray,
+    region: Region,
+) -> Selection:
+    """Create an antialiased lasso Selection from a Region transformed by matrix."""
+    x0, y0 = float(region.x.start), float(region.y.start)
+    x1, y1 = float(region.x.end), float(region.y.end)
+    corners = [
+        _transform_point(matrix, x0, y0),
+        _transform_point(matrix, x1, y0),
+        _transform_point(matrix, x1, y1),
+        _transform_point(matrix, x0, y1),
+    ]
+    return Selection.lasso(corners, antialiased=True)
 
 
 def _resolve_stroke_format(layer_format: ImageFormat) -> ImageFormat:
@@ -279,6 +299,7 @@ class ClipContext:
         ident = np.identity(3, dtype=np.float64)
         clip_reg_opt: Region | None = raw_layer.global_region if clip_to_layer else None
 
+        effective_layer_sel = selection
         parent = raw_layer.parent
         while isinstance(parent, AbstractGroupLayer):
             if parent.frame.clips_children:
@@ -289,6 +310,15 @@ class ClipContext:
                     return cls._empty(target)
                 else:
                     clip_reg_opt = clip_reg_opt & p_reg
+                if has_distortion(parent.frame_matrix):
+                    p_quad = _quad_selection_from_region(
+                        parent.frame_matrix, parent.region
+                    )
+                    effective_layer_sel = (
+                        p_quad
+                        if effective_layer_sel is None
+                        else p_quad & effective_layer_sel
+                    )
             parent = parent.parent
 
         if canvas is not None:
@@ -300,17 +330,10 @@ class ClipContext:
             else:
                 clip_reg_opt = clip_reg_opt & c_reg
 
-        effective_layer_sel = selection
         if clip_to_layer and has_distortion(raw_layer.frame_matrix):
-            lw, lh = raw_layer.region.size
-            m_frame = raw_layer.frame_matrix
-            corners = [
-                _transform_point(m_frame, 0.0, 0.0),
-                _transform_point(m_frame, float(lw), 0.0),
-                _transform_point(m_frame, float(lw), float(lh)),
-                _transform_point(m_frame, 0.0, float(lh)),
-            ]
-            quad_sel = Selection.lasso(corners, antialiased=True)
+            quad_sel = _quad_selection_from_region(
+                raw_layer.frame_matrix, Region.from_size(*raw_layer.region.size)
+            )
             if effective_layer_sel is None:
                 effective_layer_sel = quad_sel
             else:
@@ -428,6 +451,10 @@ class PaintSession:
         if target == PaintTarget.MASK and raw_layer.mask is None:
             raise ValueError(
                 "Target layer has no mask. Call layer.set_mask(...) first."
+            )
+        if viewport is not None and getattr(viewport, "_canvas", None) is None:
+            raise ValueError(
+                "Viewport has no canvas attached. Call viewport.set_canvas(canvas) first."
             )
 
         self._layer = layer
@@ -692,7 +719,7 @@ class PaintSession:
         self._painted_mask_rect = None
 
         self._layer.mask[stroke_reg] = final_patch  # type: ignore[index]
-        return stroke_reg
+        return self._to_output_dirty_rect(stroke_reg)
 
     def cancel(self) -> None:
         """Cancela a sessão de pintura descartando todo preview sem gravar histórico."""

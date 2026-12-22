@@ -601,7 +601,12 @@ class PyvipsTextRenderer(AbstractTextRenderer):
             size = (float(out_w), float(out_h))
         else:
             vips_img = self._build_vips_text(edit_text, max_width=max_width, scale=1.0)
-            size = (float(max(1, vips_img.width)), float(max(1, vips_img.height)))
+            out_w = (
+                float(max(1, int(round(max_width))))
+                if max_width is not None and max_width > 0
+                else float(max(1, vips_img.width))
+            )
+            size = (out_w, float(max(1, vips_img.height)))
 
         with self._lock:
             self._measure_cache[key] = size
@@ -650,14 +655,18 @@ class PyvipsTextRenderer(AbstractTextRenderer):
         if max_width is not None and max_width > 0:
             target_w = max(1, int(round(max_width * safe_scale)))
             cur_h, cur_w = arr.shape[:2]
-            if cur_w < target_w and edit_text.align != TextAlign.LEFT:
+            if cur_w < target_w:
                 padded = np.zeros((cur_h, target_w, 4), dtype=np.uint8)
                 if edit_text.align == TextAlign.CENTER:
                     offset_x = (target_w - cur_w) // 2
-                else:
+                elif edit_text.align == TextAlign.RIGHT:
                     offset_x = target_w - cur_w
+                else:
+                    offset_x = 0
                 padded[:, offset_x:offset_x + cur_w, :] = arr
                 arr = padded
+            elif cur_w > target_w:
+                arr = arr[:, :target_w, :]
 
         img = Image(arr, ImageFormat.RGBA)
         if resolved_dtype != np.uint8:

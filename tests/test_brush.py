@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from anicrop import (
+    BlendMode,
     Brush,
     BrushStroke,
     Cacheable,
@@ -466,3 +467,53 @@ def test_brush_is_hashable_and_distinguishes_tip_shape():
 
     assert b_2x8 != b_4x4
     assert len({b_2x8, b_4x4}) == 2
+
+
+def test_brush_to_dict_tracks_has_tip_and_from_dict_validates_missing_tip():
+    """Validate that to_dict marks custom tips and from_dict rejects missing tip images."""
+    tip = make_square_tip(12)
+    brush = Brush(radius=8.0, tip=tip)
+    payload = brush.to_dict()
+
+    assert payload["has_tip"] is True
+    with pytest.raises(ValueError, match="tip"):
+        Brush.from_dict(payload)
+
+    restored = Brush.from_dict(payload, tip=tip)
+    assert restored == brush
+
+
+def test_brush_make_stamp_returns_readonly_cached_array():
+    """Ensure cached stamps returned by make_stamp are read-only."""
+    brush = Brush(radius=8.0)
+    stamp = brush.make_stamp()
+
+    assert stamp.flags.writeable is False
+    with pytest.raises(ValueError):
+        stamp[0, 0] = 0.0
+
+
+def test_brush_stroke_handles_fractional_selection_origin():
+    """Ensure fractional Selection origins align floor slicing without shape mismatch."""
+    mask = Image(np.full((12, 12), 255, dtype=np.uint8), ImageFormat.GRAY)
+    sel = Selection(mask, Region.from_rect(10.6, 10.6, 12.0, 12.0))
+    brush = Brush(radius=6.0, color=(255, 0, 0, 255), hardness=1.0)
+
+    res = brush.render_stroke([(12.0, 12.0), (20.0, 20.0)], selection=sel)
+
+    assert res is not None
+    _, reg = res
+    assert reg.x.start >= 10.0
+    assert reg.x.end <= 22.0
+
+
+def test_brush_paint_into_gray_respects_blend_mode():
+    """Verify paint_into on GRAY images applies non-NORMAL blend modes instead of ignoring them."""
+    base = Image(np.full((40, 40), 100, dtype=np.uint8), ImageFormat.GRAY)
+    brush = Brush(radius=8.0, color=(100, 100, 100, 255), hardness=1.0)
+
+    added = brush.paint_into(base, [(20.0, 20.0)], blend_mode=BlendMode.ADD)
+    multiplied = brush.paint_into(base, [(20.0, 20.0)], blend_mode=BlendMode.MULTIPLY)
+
+    assert int(added[20, 20].item()) == pytest.approx(200, abs=2)
+    assert int(multiplied[20, 20].item()) == pytest.approx(39, abs=2)
