@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Optional, overload
 from ovld import ovld
 
 DEFAULT_EPSILON: float = 1e-4
+_SNAP_EPSILON: float = 1e-9
 
 
 class SpanError(Exception):
@@ -34,9 +35,15 @@ class Point(NamedTuple):
         if mode == "round":
             return (int(round(self.x)), int(round(self.y)))
         elif mode == "floor":
-            return (int(math.floor(self.x)), int(math.floor(self.y)))
+            return (
+                int(math.floor(self.x + _SNAP_EPSILON)),
+                int(math.floor(self.y + _SNAP_EPSILON)),
+            )
         elif mode == "ceil":
-            return (int(math.ceil(self.x)), int(math.ceil(self.y)))
+            return (
+                int(math.ceil(self.x - _SNAP_EPSILON)),
+                int(math.ceil(self.y - _SNAP_EPSILON)),
+            )
         return (int(self.x), int(self.y))
 
     def __repr__(self) -> str:
@@ -353,11 +360,21 @@ class Span:
             return Span(int(round(self.start)), max(1, int(round(self.length))))
         elif mode == "floor":
             return Span(
-                int(math.floor(self.start)), max(1, int(math.floor(self.length)))
+                int(math.floor(self.start + _SNAP_EPSILON)),
+                max(1, int(math.floor(self.length + _SNAP_EPSILON))),
             )
         elif mode == "ceil":
-            return Span(int(math.ceil(self.start)), max(1, int(math.ceil(self.length))))
+            return Span(
+                int(math.ceil(self.start - _SNAP_EPSILON)),
+                max(1, int(math.ceil(self.length - _SNAP_EPSILON))),
+            )
         return Span(int(self.start), max(1, int(self.length)))
+
+    def round_out(self) -> Span:
+        """Rounds both boundaries outward to the smallest integer span enclosing this span."""
+        start = int(math.floor(self.start + _SNAP_EPSILON))
+        end = int(math.ceil(self.end - _SNAP_EPSILON))
+        return Span(start, max(1, end - start))
 
     def to_slice(self, mode: str = "round") -> slice:
         """Converts this continuous span into a discrete Python slice.
@@ -681,6 +698,10 @@ class Region:
     def to_int(self, mode: str = "round") -> Region:
         """Converts both X and Y spans into discrete integer spans."""
         return Region(self.x.to_int(mode=mode), self.y.to_int(mode=mode))
+
+    def round_out(self) -> Region:
+        """Rounds both X and Y spans outward to the smallest integer region enclosing this region."""
+        return Region(self.x.round_out(), self.y.round_out())
 
     def to_slice(self, mode: str = "round") -> tuple[slice, slice]:
         """Returns a (slice_y, slice_x) tuple for direct 2D matrix indexing in NumPy."""

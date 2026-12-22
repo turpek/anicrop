@@ -693,3 +693,37 @@ def test_point_to_int_modes(mode, expected):
     """Valida conversao discreta do Point para inteiros sob diferentes modos de arredondamento."""
     p = Point(10.4, 20.7)
     assert p.to_int(mode=mode) == expected
+
+
+@pytest.mark.parametrize(
+    ("start", "length", "expected_start", "expected_length"),
+    [
+        pytest.param(10.4, 20.3, 10, 21, id="fractional_both_edges"),
+        pytest.param(10.0, 20.0, 10, 20, id="exact_integers"),
+        pytest.param(39.99999999999999, 20.00000000000002, 40, 20, id="float_noise_near_int"),
+        pytest.param(-2.3, 5.1, -3, 6, id="negative_start"),
+        pytest.param(5.2, 0.1, 5, 1, id="subpixel_length"),
+    ],
+)
+def test_span_round_out_encloses_interval(
+    start: float, length: float, expected_start: int, expected_length: int
+):
+    """Valida que Span.round_out engloba todo o intervalo continuo sem drift de ponto flutuante."""
+    span = Span(start, length).round_out()
+    assert span == Span(expected_start, expected_length)
+    assert span.to_slice() == slice(expected_start, expected_start + expected_length)
+
+
+def test_region_round_out_and_to_slice():
+    """Valida que Region.round_out alinha ambos os eixos para fora mantendo compatibilidade com to_slice."""
+    region = Region.from_rect(10.4, 39.99999999999999, 20.3, 20.00000000000002)
+    rounded = region.round_out()
+    assert rounded == Region.from_rect(10, 40, 21, 20)
+    assert rounded.to_slice() == (slice(40, 60), slice(10, 31))
+
+
+def test_point_to_int_ignores_floating_point_noise():
+    """Valida que Point.to_int em floor/ceil ignora ruido de ponto flutuante na casa de 1e-14."""
+    p = Point(39.99999999999999, 60.00000000000001)
+    assert p.to_int(mode="floor") == (40, 60)
+    assert p.to_int(mode="ceil") == (40, 60)

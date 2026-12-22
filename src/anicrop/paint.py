@@ -530,7 +530,7 @@ class PaintSession:
                 calculate_region_rect(
                     self._clip_context.to_canvas_matrix, stroke_dirty
                 )
-            )
+            ).round_out()
         else:
             dirty = stroke_dirty
 
@@ -569,7 +569,7 @@ class PaintSession:
                 self._viewport.view_matrix,
                 dirty,
             )
-            dirty = rect_to_region(vp_rect)
+            dirty = rect_to_region(vp_rect).round_out()
             vp_bounds = Region.from_size(*self._viewport.size)
             if not dirty.overlaps(vp_bounds):
                 return None
