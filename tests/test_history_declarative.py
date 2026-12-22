@@ -715,3 +715,32 @@ def test_global_history_max_history_caps_undo_stack():
     history.undo()
     assert layer.opacity == 0.8
     assert history.undo_empty() is True
+
+
+def test_history_proxy_getitem_wraps_domain_result_and_unwraps_proxy_key():
+    """Ensure HistoryProxy.__getitem__ wraps returned domain objects and unwraps proxy keys."""
+
+    class IndexedContainer:
+        @classmethod
+        def history_spec(cls) -> dict[str, Track]:
+            return {"label": Track()}
+
+        def __init__(self, items: dict[object, object]) -> None:
+            self.label = "box"
+            self._items = items
+
+        def __getitem__(self, key: object) -> object:
+            return self._items[key]
+
+    history = GlobalHistory()
+    reg = get_registry_for_history(history)
+    raw_layer = make_layer("Indexed")
+    raw_key = make_layer("Key")
+    proxied_key = reg.get_or_create(raw_key)
+    proxied_box = reg.get_or_create(IndexedContainer({raw_key: raw_layer}))
+
+    assert isinstance(proxied_box, HistoryProxy)
+    result = proxied_box[proxied_key]
+
+    assert isinstance(result, HistoryProxy)
+    assert result._target is raw_layer

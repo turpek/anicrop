@@ -238,3 +238,12 @@ def test_effect_stack_get_padding_all_invisible_returns_zeros():
     stack.add(RawPaddingEffect(pad=50, visible=False))
 
     assert stack.get_padding() == (0, 0, 0, 0)
+
+
+def test_bound_effect_get_padding_without_matrix_uses_anchored_matrix():
+    """Ensure BoundEffect.get_padding(None) propagates its anchored inverse matrix."""
+    layer = Layer(Image.new((50, 50), ImageFormat.RGBA))
+    layer.transform.scale(2.0, 2.0)
+    bound = BoundEffect.from_layer(layer, ScalablePaddingEffect(pad=10))
+
+    assert bound.get_padding() == (5, 5, 5, 5)

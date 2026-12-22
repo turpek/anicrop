@@ -426,7 +426,7 @@ class GroupLayer(Container, BaseLayer, AbstractGroupLayer):
         self,
         opacity: float = 1.0,
         blend_mode: BlendMode = BlendMode.NORMAL,
-        name: str = "BaseLayer",
+        name: str = "GroupLayer",
         format: ImageFormat = ImageFormat.RGBA,
     ):
         region = Region.from_size(1, 1)
