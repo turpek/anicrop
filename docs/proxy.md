@@ -47,7 +47,16 @@ class Composer(ABC):
         snap = FieldSnapshotCommand.for_fields("_distortion", "_translation", "_region")
         return {
             name: Track(snap, ChainPolicy())
-            for name in ("rotate", "scale", "translate", "add_transform", "copy_from")
+            for name in (
+                "rotate",
+                "scale",
+                "skew",
+                "perspective",
+                "translate",
+                "add_transform",
+                "copy_from",
+                "pre_multiply",
+            )
         }
 
 class LayoutStrategy(ABC):
@@ -68,6 +77,6 @@ class LayoutStrategy(ABC):
 - **`MacroCommand`**: agrupa múltiplos sub-comandos em 1 unidade atômica.
 
 ### Especializados de Domínio
-- **`ReparentCommand`**: comando relacional $O(1)$ de árvore para `Container` (suporta argumentos posicionais e `kwargs`, preserva `_parent_inverse`).
+- **`ReparentCommand`**: comando relacional $O(1)$ de árvore para `Container` (suporta argumentos posicionais e `kwargs`, preserva `_parent_inverse` e `_transform` no Undo/Redo).
 - **`ContainerOrderCommand`**: reordenação in-place (`reverse(recursive=...)`), seguro para contêineres vazios e aninhados.
 - **`GeometryCommand`**: captura e restaura o `GeometryController` (`region`, `frame`, `x`, `y`).

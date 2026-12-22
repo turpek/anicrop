@@ -68,6 +68,10 @@ layer.transform.skew(-10.0, 0.0).perspective([
 - **Descrição**: Aplica e acumula um objeto de intenção `Transform` neste composer.
 - **Retorno**: `self`.
 
+#### `pre_multiply(matrix: np.ndarray) -> Self`
+- **Descrição**: Multiplica pela esquerda (`matrix @ self.matrix`) a transformação atual por uma matriz 3×3 arbitrária (`float64`). Quando `matrix` é uma translação pura, atualiza apenas `_translation` preservando `_distortion`; caso contenha rotação, escala, *skew* ou perspectiva, compõe `matrix @ _translation @ _distortion` em `_distortion` e redefine `_translation` para a identidade.
+- **Retorno**: `self`.
+
 #### `copy() -> Self`
 - **Descrição**: Cria uma cópia profunda e independente deste composer.
 - **Retorno**: Novo `Composer`.
@@ -128,9 +132,10 @@ A classe abstrata `Transform` (e suas derivadas `TransformRel` e `TransformAbs`)
 
 ## 3. Funções Principais de Matrizes
 
-#### `mat_global(layer: Layer) -> np.ndarray`
-- **Descrição**: Calcula a matriz de transformação 3x3 global/absoluta de uma camada ou grupo no espaço do Canvas:
-  $$\mathbf{M}_{\text{global}} = \mathbf{M}_{\text{parent}} \cdot \mathbf{M}_{\text{position}} \cdot \mathbf{M}_{\text{transform}}$$
+#### `mat_global(layer: BaseLayer) -> np.ndarray`
+- **Descrição**: Retorna a matriz de transformação 3x3 global/absoluta de uma camada ou grupo no espaço do Canvas (`layer.matrix`):
+  - Para camadas folha (`Layer`, `TextLayer`, `ShapeLayer`): $\mathbf{M}_{\text{global}} = \mathbf{M}_{\text{parent}} \cdot \mathbf{M}_{\text{parent\_inv}} \cdot \mathbf{M}_{\text{position}} \cdot \mathbf{M}_{\text{transform}}$
+  - Para grupos (`GroupLayer`): $\mathbf{M}_{\text{global}} = \mathbf{M}_{\text{parent}} \cdot \mathbf{M}_{\text{parent\_inv}} \cdot \mathbf{M}_{\text{transform}}$
 - **Retorno**: `np.ndarray` — Matriz 3x3 de tipo `float64`.
 
 #### `mat_inverse(matrix: np.ndarray) -> np.ndarray`

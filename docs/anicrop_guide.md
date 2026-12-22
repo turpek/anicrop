@@ -76,10 +76,11 @@ O `Document` opera sob duas políticas de execução:
   - `recursive` (`bool`): Se `True`, busca também recursivamente dentro de grupos aninhados.
 - **Retorno**: `BaseLayer | None` — A camada encontrada ou `None`.
 
-#### `remove(layer_or_name: BaseLayer | str) -> None`
-- **Descrição**: Remove uma camada da hierarquia do documento, aceitando tanto o objeto da camada quanto o seu nome (`str`).
+#### `remove(layer_or_name: BaseLayer | str, keep_global: bool = True) -> None`
+- **Descrição**: Remove uma camada da hierarquia do documento, aceitando tanto o objeto da camada quanto o seu nome (`str`). Propaga `keep_global` para o contêiner pai (por padrão `True`, preservando a transformação global ao remover de um `GroupLayer`).
 - **Parâmetros**:
   - `layer_or_name` (`BaseLayer | str`): Instância ou nome da camada a ser removida.
+  - `keep_global` (`bool`): Preserva a posição/transformação global ao remover de um grupo (padrão: `True`).
 - **Retorno**: `None`.
 
 #### Protocolo de Coleção / Mapeamento

@@ -16,7 +16,7 @@ O `NodeContainerProtocol` é o protocolo formal para qualquer elemento da árvor
 
 ## 2. Abstração Base: `BaseLayer` (`anicrop.container.BaseLayer`)
 
-A `BaseLayer` é a classe abstrata herdada por **`Layer`** e **`GroupLayer`**. Ela estende o comportamento de ambos para oferecer suporte completo a transformações matriciais 2D e propriedades visuais.
+A `BaseLayer` é a classe abstrata herdada por **`Layer`**, **`TextLayer`**, **`ShapeLayer`** e **`GroupLayer`**. Ela estende o comportamento de todos os nós gráficos para oferecer suporte completo a transformações matriciais 2D e propriedades visuais.
 
 ### Principais Atributos e Métodos de `BaseLayer`:
 - **`opacity` (`float`)**: Opacidade global do elemento (0.0 a 1.0).
@@ -71,24 +71,31 @@ group.transform.rotate(30).scale(1.2, 1.2).translate(50, 0)
   - `name` (`str`): Nome identificador do grupo.
 - **Retorno**: Instância de `GroupLayer`.
 
-#### `append(item: GroupLayer | Layer) -> None`
-- **Descrição**: Adiciona um `Layer` ou outro `GroupLayer` como filho ao final do grupo. Remove automaticamente o item do seu contêiner pai anterior, atualiza o atributo `item.parent = self` e recalcula `item._parent_inverse = mat_inverse(self.matrix)`. Valida para evitar inclusões cíclicas.
+#### `append(item: BaseLayer, keep_global: bool = True) -> None`
+- **Descrição**: Adiciona um `BaseLayer` (`Layer`, `TextLayer`, `ShapeLayer` ou `GroupLayer`) como filho ao final do contêiner. Remove automaticamente o item do contêiner pai anterior e valida contra ciclos.
+  - Com `keep_global=True` (padrão): calcula `item._parent_inverse = mat_inverse(self.matrix)`, mantendo o objeto exatamente na sua posição global atual sem alterar `item.transform`.
+  - Com `keep_global=False`: define `item._parent_inverse = I` (e desvincula do pai anterior com `keep_global=False`), fazendo o filho herdar diretamente a transformação acumulada do novo pai.
 - **Parâmetros**:
-  - `item` (`GroupLayer | Layer`): O elemento a ser inserido no grupo.
+  - `item` (`BaseLayer`): O elemento a ser inserido no grupo.
+  - `keep_global` (`bool`): Preserva a transformação global atual do item (padrão: `True`).
 - **Lança**: `ValueError` se o item já estiver no grupo ou se for um ancestral.
 - **Retorno**: `None`.
 
-#### `insert(index: int, item: GroupLayer | Layer) -> None`
-- **Descrição**: Insere um elemento filho em um índice específico da pilha do grupo.
+#### `insert(index: int, item: BaseLayer, keep_global: bool = True) -> None`
+- **Descrição**: Insere um elemento filho em um índice específico da pilha do contêiner, seguindo a mesma semântica de `keep_global` de `append()`.
 - **Parâmetros**:
   - `index` (`int`): Índice de destino.
-  - `item` (`GroupLayer | Layer`): Elemento a inserir.
+  - `item` (`BaseLayer`): Elemento a inserir.
+  - `keep_global` (`bool`): Preserva a transformação global atual do item (padrão: `True`).
 - **Retorno**: `None`.
 
-#### `remove(item: GroupLayer | Layer) -> None`
-- **Descrição**: Remove o elemento filho do grupo, redefinindo `item.parent = _NULL_CONTAINER` e recarregando `item._parent_inverse`.
+#### `remove(item: BaseLayer, keep_global: bool = True) -> None`
+- **Descrição**: Remove o elemento filho do contêiner, redefinindo `item.parent = _NULL_CONTAINER` e `item._parent_inverse = I`.
+  - Com `keep_global=True` (padrão): calcula o delta acumulado do pai (`self.matrix @ item._parent_inverse`) e o colapsa no `Composer` do filho via `pre_multiply`, mantendo o objeto exatamente no mesmo local/rotação/escala no Canvas (inclusive máscaras, `BoundEffect` e `FitGeometry`).
+  - Com `keep_global=False`: desanexa o filho sem alterar `item.transform`, retornando-o às suas coordenadas locais originais.
 - **Parâmetros**:
-  - `item` (`GroupLayer | Layer`): Elemento a ser removido.
+  - `item` (`BaseLayer`): Elemento a ser removido.
+  - `keep_global` (`bool`): Preserva a transformação global atual do item ao sair (padrão: `True`).
 - **Retorno**: `None`.
 
 #### `move(item: BaseLayer, new_index: int) -> None`
@@ -130,17 +137,17 @@ group.transform.rotate(30).scale(1.2, 1.2).translate(50, 0)
   - `recursive` (`bool`): Se `True`, inverte recursivamente toda a árvore de ramos descendentes (padrão: `False`).
 - **Retorno**: `None`.
 
-#### `clear() -> None`
-- **Descrição**: Remove todos os filhos contidos no grupo.
+#### `clear(keep_global: bool = True) -> None`
+- **Descrição**: Remove todos os filhos contidos no contêiner, propagando `keep_global` para cada remoção.
 - **Retorno**: `None`.
 
-#### `pop(index: int = -1) -> Container | Layer`
-- **Descrição**: Remove e retorna o filho localizado no índice especificado (por padrão, o último).
-- **Retorno**: `Container | Layer`.
+#### `pop(index: int = -1, keep_global: bool = True) -> BaseLayer`
+- **Descrição**: Remove e retorna o filho localizado no índice especificado (por padrão, o último), propagando `keep_global`.
+- **Retorno**: `BaseLayer`.
 
 #### `@property matrix -> np.ndarray`
 - **Descrição**: Calcula a matriz de transformação 3x3 acumulada do grupo no espaço global, combinando a matriz do pai, a inversa do pai e a transformação local do grupo: `parent.matrix @ _parent_inverse @ transform.matrix`.
-- **Retorno**: `np.ndarray` — Matriz 3x3 (`float32`).
+- **Retorno**: `np.ndarray` — Matriz 3x3 (`float64`).
 
 #### `@property global_region -> Region`
 - **Descrição**: Calcula o AABB (*Axis-Aligned Bounding Box*) global do grupo no espaço do Canvas. Se o grupo contiver filhos, retorna a união (`|`) das regiões globais de todos os filhos visíveis.
