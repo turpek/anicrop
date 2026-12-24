@@ -1315,7 +1315,7 @@ def test_render_scene_invoca_wrap_do_cache(mocker):
     _ = renderer.render_scene(stack, canvas, cache=mock_cache)
 
     mock_cache.wrap.assert_called_once_with(
-        stack, surface=canvas, interp=InterpMode.LANCZOS
+        stack, None, surface=canvas, interp=InterpMode.LANCZOS, clip_canvas=False
     )
 
 
@@ -1333,7 +1333,11 @@ def test_render_patch_invoca_wrap_do_cache(mocker):
     )
 
     mock_cache.wrap.assert_called_once_with(
-        stack, Region.from_size(30, 30), surface=canvas, interp=InterpMode.LANCZOS
+        stack,
+        Region.from_size(30, 30),
+        surface=canvas,
+        interp=InterpMode.LANCZOS,
+        clip_canvas=False,
     )
 
 
@@ -1348,8 +1352,9 @@ def test_render_container_repassa_parametro_cache(mocker):
 
     mock_cache.wrap.assert_called_once()
     args, kwargs = mock_cache.wrap.call_args
-    assert args == ([layer],)
+    assert args == ([layer], None)
     assert isinstance(kwargs["surface"], Canvas)
+    assert kwargs["clip_canvas"] is False
 
 
 def test_render_layer_repassa_parametro_cache(mocker):

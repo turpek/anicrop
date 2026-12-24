@@ -808,32 +808,13 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         with freeze_geometry(container):
             if cache is None:
                 render_nodes = container
-            elif effective_region is not None:
-                if clip_canvas:
-                    render_nodes = cache.wrap(
-                        container,
-                        effective_region,
-                        surface=surface,
-                        interp=interp,
-                        clip_canvas=True,
-                    )
-                else:
-                    render_nodes = cache.wrap(
-                        container,
-                        effective_region,
-                        surface=surface,
-                        interp=interp,
-                    )
-            elif clip_canvas:
-                render_nodes = cache.wrap(
-                    container,
-                    surface=surface,
-                    interp=interp,
-                    clip_canvas=True,
-                )
             else:
                 render_nodes = cache.wrap(
-                    container, surface=surface, interp=interp
+                    container,
+                    effective_region,
+                    surface=surface,
+                    interp=interp,
+                    clip_canvas=clip_canvas,
                 )
             traverser = SceneTraverser(
                 self,
