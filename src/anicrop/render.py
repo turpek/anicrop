@@ -23,7 +23,7 @@ from anicrop.frame import (
     ViewportCanvasFrame,
     ViewportFrame,
     calculate_effective_region,
-    clip_to_discrete_grid,
+    clip_region,
 )
 from anicrop.image import Image, ImageFormat
 from anicrop.interfaces.buffer import AbstractScratchBuffer
@@ -589,13 +589,8 @@ class SceneTraverser:
                 child_miniview = np.zeros(self._miniview_shape, dtype=np.uint8)
                 child_view: Region | None = frame.dst_region
                 if item.frame.clips_children and frame._unpadded_bounds != frame.bounds:
-                    child_view = (
-                        clip_to_discrete_grid(
-                            frame._unpadded_bounds & frame.dst_region,
-                            frame.dst_region,
-                        )
-                        if frame._unpadded_bounds.overlaps(frame.dst_region)
-                        else None
+                    child_view = clip_region(
+                        frame._unpadded_bounds, frame.dst_region
                     )
                 children_items = (
                     self._traverse(item, child_view, miniview=child_miniview)
@@ -904,47 +899,35 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
             f"got {dst.size}."
         )
 
-    def _render_patch(
+    def render_roi(
         self,
         container: Sequence[BaseLayer] | Container,
         surface: SurfaceProtocol,
-        view_region: Region,
-        format: ImageFormat,
-        interp: InterpMode,
-        cache: AbstractLayerCache | None,
+        roi: Region,
+        format: ImageFormat = ImageFormat.RGBA,
+        interp: InterpMode = InterpMode.LANCZOS,
+        cache: AbstractLayerCache | None = None,
         *,
         dst: Image | None = None,
         clear: bool = True,
-        frame_cls: type[BaseFrame] | None = None,
-        clip_canvas: bool = False,
-    ) -> Image | None:
+    ) -> Image:
+        """Render a patch from a precomputed and validated roi."""
         surf_region = self._surface_region(surface)
-        if not surf_region.overlaps(view_region):
-            return None
-
-        effective_region = clip_to_discrete_grid(
-            surf_region & view_region, surf_region
-        )
-        if effective_region is None:
-            return None
-
         target_dst = (
-            self._resolve_patch_target(dst, surf_region, effective_region)
+            self._resolve_patch_target(dst, surf_region, roi)
             if dst is not None
             else None
         )
         return self._compose(
             container,
             surface,
-            effective_region.to_int().size,
+            roi.to_int().size,
             format,
             interp,
             cache,
-            effective_region=effective_region,
+            effective_region=roi,
             dst=target_dst,
             clear=clear,
-            frame_cls=frame_cls,
-            clip_canvas=clip_canvas,
         )
 
     def render_patch(
@@ -959,10 +942,13 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         dst: Image | None = None,
         clear: bool = True,
     ) -> Image | None:
-        return self._render_patch(
+        roi = clip_region(view_region, self._surface_region(surface))
+        if roi is None:
+            return None
+        return self.render_roi(
             container,
             surface,
-            view_region,
+            roi,
             format,
             interp,
             cache,
@@ -1065,14 +1051,24 @@ class ViewportRender(BaseRenderer[ViewportFrame]):
     ) -> Image | None:
         """Render the scene clipped to the Canvas bounds using ViewportCanvasFrame."""
         if view_region is not None:
-            return self._render_patch(
+            surf_region = self._surface_region(viewport)
+            roi = clip_region(view_region, surf_region)
+            if roi is None:
+                return None
+            target_dst = (
+                self._resolve_patch_target(dst, surf_region, roi)
+                if dst is not None
+                else None
+            )
+            return self._compose(
                 container,
                 viewport,
-                view_region,
+                roi.to_int().size,
                 format,
                 interp,
                 cache,
-                dst=dst,
+                effective_region=roi,
+                dst=target_dst,
                 clear=clear,
                 frame_cls=ViewportCanvasFrame,
                 clip_canvas=True,
