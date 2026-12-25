@@ -48,7 +48,7 @@ O sistema atinge até **$10.5\times$ de aceleração** (elevando taxas de ~12 FP
 
 1. **`LayerCache`**: Fachada central e repositório de estados registrados. Utiliza `WeakKeyDictionary` para indexar camadas e libera deterministicamente buffers próprios via `.close()` em invalidações, `unregister()`, `clear()` e `close()`.
 2. **`LayerFrameState`**: Contêiner de estado de alta densidade que armazena referências a buffers rasterizados, `RenderKey` e snapshots de primitivos/weakrefs.
-3. **`CachedLayerView` / `CachedGroupView`**: Views efêmeras criadas exclusivamente nos pontos de entrada de renderização (`render_scene`, `render_patch`, `render_layer`) logo após `freeze_geometry`, mantendo `SceneTraverser` e `render_area` 100% agnósticos ao cache e sem jamais mutar `Layer._edits`, `Layer._effects` ou `Layer.background`. Isso permite renderizar a mesma cena concorrentemente em múltiplas threads (ex: `CanvasRender` + `ViewportRender`) cada uma com seu próprio `LayerCache`.
+3. **`CachedLayerView` / `CachedGroupView`**: Views efêmeras criadas exclusivamente nos pontos de entrada de renderização (`render_scene`, `render_patch`, `render_roi`, `render_layer`) logo após `freeze_geometry`, mantendo `SceneTraverser` e `render_area` 100% agnósticos ao cache e sem jamais mutar `Layer._edits`, `Layer._effects` ou `Layer.background`. Isso permite renderizar a mesma cena concorrentemente em múltiplas threads (ex: `CanvasRender` + `ViewportRender`) cada uma com seu próprio `LayerCache`.
 
 ---
 
@@ -170,9 +170,9 @@ Para garantir gerenciamento atômico e rastreabilidade total de modificações:
 
 ---
 
-## 7. Isolamento Contextual em Patches (`render_patch` & `effective_region`)
+## 7. Isolamento Contextual em Patches (`render_patch` / `render_roi` & `clip_region`)
 
-Ao renderizar recortes parciais através de `render_patch(..., view_region=...)`, o renderizador calcula a `effective_region = surface.region & view_region` e a repassa a `cache.wrap(container, effective_region=effective_region, surface=surface)`.
+Ao renderizar recortes parciais através de `render_patch(..., view_region=...)`, o renderizador calcula `roi = clip_region(view_region, self._surface_region(surface))`, delega para a primitiva `render_roi(..., roi)` e repassa `roi` como `effective_region` para `cache.wrap(container, roi, surface=surface, interp=interp, clip_canvas=clip_canvas)`.
 
 ### Regra de Preservação de Integridade:
 Uma camada só é envolvida em `CachedLayerView` se a interseção com a região efetiva **não alterar o seu tamanho geométrico expandido** no espaço de coordenadas da superfície ativa (espaço de tela para `Viewport`, espaço de Canvas para `Canvas`):
@@ -216,6 +216,7 @@ O parâmetro `cache: AbstractLayerCache | None = None` é aceito de maneira unif
 - **Renderizadores (`BaseRenderer`, `CanvasRender`, `ViewportRender`):**
   - `render_scene(container, surface, ..., cache=cache, dst=None, clear=True)`
   - `render_patch(container, surface, view_region, ..., cache=cache, dst=None, clear=True)`
+  - `render_roi(container, surface, roi, ..., cache=cache, dst=None, clear=True)` *(primitiva com `roi` já validado via `clip_region`)*
   - `render_canvas(container, viewport, view_region=None, ..., cache=cache, dst=None, clear=True)` *(em `ViewportRender`, ativa `clip_canvas=True`)*
   - `render_container(container, ..., cache=cache)`
   - `render_layer(layer, ..., cache=cache)`

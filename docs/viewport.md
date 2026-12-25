@@ -131,6 +131,9 @@ preview.save("preview_camera.png")
 - **Conteúdo fora do Canvas (*Pasteboard*) vs Recorte no Canvas:**
   - `ViewportRender.render_scene(...)` / `doc.preview(viewport)` usam `ViewportFrame` e renderizam camadas posicionadas fora do Canvas enquanto estiverem dentro da janela da `Viewport` (ideal para overlays e guias).
   - `ViewportRender.render_canvas(container, viewport, view_region=None, ..., dst=None, clear=True)` usa `ViewportCanvasFrame(ViewportFrame)` para recortar a cena exatamente em `viewport.canvas_screen_region`, retornando uma `Image` no tamanho inteiro da `Viewport` (ou do patch `view_region`, quando fornecido). Suporta composição in-place em buffer pré-alocado (`dst` + `clear=False`) e integração completa com `LayerCache`.
+- **Recorte Discreto & Primitiva de Patch (`clip_region` + `render_roi`):**
+  - `clip_region(region, bounds) -> Region | None` (em `anicrop.frame` e reexportada em `anicrop`) recorta uma região contra os limites discretos de `bounds`, retornando `None` se não houver interseção válida de ao menos 1 px.
+  - `BaseRenderer.render_roi(container, surface, roi, ..., dst=None, clear=True) -> Image` é a primitiva pública de `render_patch`: recebe o `roi` já validado via `clip_region` (evitando recálculo/duplicação quando o chamador precisa reutilizar exatamente a mesma região em outra etapa, como invalidação de tiles ou cópia de buffers). `render_patch` simplesmente executa `clip_region` e delega para `render_roi`.
 
 ---
 
