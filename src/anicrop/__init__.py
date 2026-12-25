@@ -14,6 +14,7 @@ from .adjustment import (
 from .blend import _HAS_CY_BLEND
 from .brush import Brush, BrushStroke, StrokePoint
 from .cache import LayerCache
+from .cache_render import CacheRender, ContainerCache
 from .canvas import Canvas
 from .color import _HAS_CY_COLOR
 from .config import config
@@ -114,6 +115,8 @@ __all__ = [
     "Layer",
     "TextLayer",
     "LayerCache",
+    "ContainerCache",
+    "CacheRender",
     "Cacheable",
     "Effect",
     "BoundEffect",
