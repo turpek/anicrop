@@ -62,6 +62,13 @@ def clip_to_discrete_grid(region: Region, container: Region) -> Region | None:
     return clipped_grid
 
 
+def clip_region(region: Region, bounds: Region) -> Region | None:
+    """Clip region to bounds on the discrete pixel grid, returning None if empty."""
+    if not bounds.overlaps(region):
+        return None
+    return clip_to_discrete_grid(bounds & region, bounds)
+
+
 def expand_bounds(
     bounds: Region, base: AbstractBaseLayer, matrix: np.ndarray | None = None
 ) -> Region:
@@ -181,9 +188,7 @@ class BaseFrame(ABC):
     ) -> Region | None:
         if view_region is None:
             return None
-        if view_region.overlaps(final_region):
-            return clip_to_discrete_grid(view_region & final_region, view_region)
-        return None
+        return clip_region(final_region, view_region)
 
     def _source_region(self, bounds: Region, dst_region: None | Region) -> None | Region:
         if dst_region and bounds.overlaps(dst_region):
@@ -349,11 +354,7 @@ class ViewportCanvasFrame(ViewportFrame):
         matrix: np.ndarray,
     ) -> Region | None:
         canvas_region = self.viewport.canvas_screen_region
-        if not surface_region.overlaps(canvas_region):
-            return None
-        clipped_surface = clip_to_discrete_grid(
-            surface_region & canvas_region, surface_region
-        )
+        clipped_surface = clip_region(canvas_region, surface_region)
         if clipped_surface is None:
             return None
         return super()._effective_view(clipped_surface, view_region, base, matrix)

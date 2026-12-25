@@ -30,7 +30,13 @@ from .enums import (
     StrokePosition,
     TextAlign,
 )
-from .frame import BaseFrame, CanvasFrame, ViewportCanvasFrame, ViewportFrame
+from .frame import (
+    BaseFrame,
+    CanvasFrame,
+    ViewportCanvasFrame,
+    ViewportFrame,
+    clip_region,
+)
 from .gradient import Gradient
 from .image import Image, get_memory_threshold, set_memory_threshold
 from .interfaces.cache import Cacheable
@@ -130,6 +136,7 @@ __all__ = [
     "CanvasFrame",
     "ViewportFrame",
     "ViewportCanvasFrame",
+    "clip_region",
     "set_memory_threshold",
     "get_memory_threshold",
 ]

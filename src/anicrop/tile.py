@@ -15,7 +15,7 @@ from anicrop.blend import blend_normal, harmonize_rendered_image
 from anicrop.color import opaque_alpha_for_dtype
 from anicrop.container import BaseLayer, Container, GroupLayer, freeze_geometry
 from anicrop.enums import ImageFormat, InterpMode
-from anicrop.frame import clip_to_discrete_grid
+from anicrop.frame import clip_region
 from anicrop.image import Image
 from anicrop.render import ViewportRender
 from anicrop.spatial import Region, rect_to_region
@@ -349,11 +349,7 @@ class TiledViewportRender:
                 )
             return output, output_region
 
-        if not surf_region.overlaps(view_region):
-            return None
-        output_region = clip_to_discrete_grid(
-            surf_region & view_region, surf_region
-        )
+        output_region = clip_region(view_region, surf_region)
         if output_region is None:
             return None
 
@@ -402,11 +398,7 @@ class TiledViewportRender:
         output, output_region = prepared
 
         canvas_rect = viewport.canvas_screen_region
-        if not output_region.overlaps(canvas_rect):
-            return output
-        canvas_clip = clip_to_discrete_grid(
-            output_region & canvas_rect, output_region
-        )
+        canvas_clip = clip_region(canvas_rect, output_region)
         if canvas_clip is None:
             return output
 

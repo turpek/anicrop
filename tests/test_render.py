@@ -7,6 +7,7 @@ import pytest
 
 import anicrop
 import anicrop.render
+from anicrop import clip_region
 from anicrop.cache import LayerCache
 from anicrop.canvas import Canvas
 from anicrop.container import GroupLayer, LayerStack
@@ -1895,3 +1896,101 @@ def test_viewport_render_canvas_handles_dirty_rect_outside_canvas_and_offscreen(
     assert pasteboard_patch.size == (30, 30)
     np.testing.assert_array_equal(pasteboard_patch[10, 10], [30, 30, 30, 255])
     assert offscreen_patch is None
+
+
+@pytest.mark.parametrize(
+    ("view_region", "bounds", "expected"),
+    [
+        pytest.param(
+            Region.from_rect(10, 20, 30, 40),
+            Region.from_rect(0, 0, 100, 100),
+            Region.from_rect(10, 20, 30, 40),
+            id="inside",
+        ),
+        pytest.param(
+            Region.from_rect(80, 70, 50, 50),
+            Region.from_rect(0, 0, 100, 100),
+            Region.from_rect(80, 70, 20, 30),
+            id="partial_overlap",
+        ),
+        pytest.param(
+            Region.from_rect(120, 120, 20, 20),
+            Region.from_rect(0, 0, 100, 100),
+            None,
+            id="disjoint",
+        ),
+        pytest.param(
+            Region.from_rect(99.7, 10.0, 0.3, 20.0),
+            Region.from_rect(0, 0, 100, 100),
+            None,
+            id="subpixel_beyond_edge",
+        ),
+    ],
+)
+def test_clip_region_clips_to_discrete_bounds_grid(
+    view_region: Region, bounds: Region, expected: Region | None
+):
+    """Clip candidate regions against the discrete bounds grid or return None."""
+    result = clip_region(view_region, bounds)
+    assert result == expected
+
+
+def test_render_roi_matches_render_patch_and_accepts_both_dst_sizes():
+    """Render a prevalidated roi into full-surface, patch-sized, or new buffers."""
+    canvas = Canvas.from_size(100, 80, bg_color=(10, 10, 10, 255))
+    layer = make_layer(50, 40, color=(200, 50, 20, 255))
+    layer.region = Region.from_rect(25, 20, 50, 40)
+    renderer = CanvasRender()
+
+    roi = clip_region(Region.from_rect(40, 30, 90, 80), canvas.region)
+    assert roi == Region.from_rect(40, 30, 60, 50)
+
+    expected = renderer.render_patch(
+        [layer], canvas, Region.from_rect(40, 30, 90, 80), interp=InterpMode.NEAREST
+    )
+    standalone = renderer.render_roi(
+        [layer], canvas, roi, interp=InterpMode.NEAREST
+    )
+    patch_dst = Image.new((60, 50), ImageFormat.RGBA, color=(0, 0, 0, 0))
+    renderer.render_roi(
+        [layer],
+        canvas,
+        roi,
+        interp=InterpMode.NEAREST,
+        dst=patch_dst,
+    )
+    surface_dst = Image.new((100, 80), ImageFormat.RGBA, color=(0, 0, 0, 255))
+    view_out = renderer.render_roi(
+        [layer],
+        canvas,
+        roi,
+        interp=InterpMode.NEAREST,
+        dst=surface_dst,
+    )
+
+    assert expected is not None
+    np.testing.assert_array_equal(standalone[...], expected[...])
+    np.testing.assert_array_equal(patch_dst[...], expected[...])
+    assert view_out.size == (60, 50)
+    np.testing.assert_array_equal(surface_dst[roi], expected[...])
+
+
+def test_render_roi_passes_region_to_cache_wrap(mocker):
+    """Forward the prevalidated roi directly to cache.wrap."""
+    stack = LayerStack()
+    stack.append(make_layer(w=40, h=40))
+    canvas = Canvas.from_size(50, 50)
+    renderer = CanvasRender()
+    roi = Region.from_rect(10, 10, 20, 20)
+
+    mock_cache = mocker.MagicMock()
+    mock_cache.wrap.return_value = stack
+    renderer.render_roi(stack, canvas, roi, cache=mock_cache)
+
+    mock_cache.wrap.assert_called_once_with(
+        stack,
+        roi,
+        surface=canvas,
+        interp=InterpMode.LANCZOS,
+        clip_canvas=False,
+    )
