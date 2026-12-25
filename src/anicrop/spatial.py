@@ -5,12 +5,28 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from numbers import Real
 from operator import add, sub
-from typing import TYPE_CHECKING, Any, NamedTuple, Optional, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    NamedTuple,
+    Optional,
+    TypeGuard,
+    TypeVar,
+    overload,
+)
 
 from ovld import ovld
 
 DEFAULT_EPSILON: float = 1e-4
 _SNAP_EPSILON: float = 1e-9
+
+SpanT = TypeVar("SpanT", bound="Span", covariant=True)
+
+
+def _is_strict_int(value: object) -> TypeGuard[int]:
+    """Return True for plain int values excluding bool."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 class SpanError(Exception):
@@ -116,6 +132,9 @@ class Span:
         self._start = float(start)
         self._length = float(length)
 
+    def _result(self, start: int | float, length: int | float, *inputs: object) -> Span:
+        return Span(start, length)
+
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(start={self.start}, length={self.length})"
 
@@ -138,9 +157,8 @@ class Span:
         Returns:
             A new Span object shifted to the right.
         """
-        if isinstance(offset, Span):
-            offset = offset.start
-        return Span(self.start + offset, self.length)
+        val = offset.start if isinstance(offset, Span) else offset
+        return self._result(self.start + val, self.length, offset)
 
     def __sub__(self, offset: int | float | Span) -> Span:
         """Shifts the span to the left.
@@ -153,10 +171,8 @@ class Span:
         Returns:
             A new Span object shifted to the left.
         """
-        if isinstance(offset, Span):
-            offset = offset.start
-
-        return Span(self.start - offset, self.length)
+        val = offset.start if isinstance(offset, Span) else offset
+        return self._result(self.start - val, self.length, offset)
 
     def __or__(self, span: Span) -> Span:
         """Computes the union of this span and another.
@@ -172,7 +188,7 @@ class Span:
         """
         start = min(self.start, span.start)
         end = max(self.end, span.end)
-        return Span(start, end - start)
+        return self._result(start, end - start, span)
 
     def __and__(self, span: Span) -> Span:
         """Computes the intersection of this span and another.
@@ -193,7 +209,7 @@ class Span:
 
         overlap_start = max(self.start, span.start)
         overlap_end = min(self.end, span.end)
-        return Span(overlap_start, overlap_end - overlap_start)
+        return self._result(overlap_start, overlap_end - overlap_start, span)
 
     @property
     def length(self) -> int | float:
@@ -243,7 +259,9 @@ class Span:
                 "Margin for expand() must be non-negative. To contract "
                 "the span, use the shrink() method with a positive value."
             )
-        return Span(self.start - before, before + self.length + after)
+        return self._result(
+            self.start - before, before + self.length + after, before, after
+        )
 
     def shrink(
         self,
@@ -285,7 +303,7 @@ class Span:
         if start >= end:
             end = start + 1
 
-        return Span(start, end - start)
+        return self._result(start, end - start, before, after)
 
     def offset_to(self, span: Span, anchor_end: bool = False) -> int | float:
         """Calculates the offset distance between this span and another.
@@ -336,7 +354,7 @@ class Span:
             A new Span instance with the translated position.
         """
         start = span.start + (self.slack(span)) * factor
-        return Span(start, self.length)
+        return self._result(start, self.length, span, factor)
 
     def replace(self, value: float | Span | None) -> Span:
         """Replaces the start coordinate or the entire span.
@@ -348,33 +366,33 @@ class Span:
         Returns:
             A new Span instance if replaced, or the current Span instance if value is None.
         """
-        if isinstance(value, (int, float, Real)):
-            return Span(float(value), self.length)
-        elif isinstance(value, Span):
+        if isinstance(value, Span):
             return value
+        elif isinstance(value, (int, float, Real)):
+            return self._result(value, self.length, value)
         return self
 
-    def to_int(self, mode: str = "round") -> Span:
-        """Converts this span's start and length into discrete integers."""
+    def to_int(self, mode: str = "round") -> IntSpan:
+        """Converts this span's start and length into a discrete IntSpan."""
         if mode == "round":
-            return Span(int(round(self.start)), max(1, int(round(self.length))))
+            return IntSpan(int(round(self.start)), max(1, int(round(self.length))))
         elif mode == "floor":
-            return Span(
+            return IntSpan(
                 int(math.floor(self.start + _SNAP_EPSILON)),
                 max(1, int(math.floor(self.length + _SNAP_EPSILON))),
             )
         elif mode == "ceil":
-            return Span(
+            return IntSpan(
                 int(math.ceil(self.start - _SNAP_EPSILON)),
                 max(1, int(math.ceil(self.length - _SNAP_EPSILON))),
             )
-        return Span(int(self.start), max(1, int(self.length)))
+        return IntSpan(int(self.start), max(1, int(self.length)))
 
-    def round_out(self) -> Span:
-        """Rounds both boundaries outward to the smallest integer span enclosing this span."""
+    def round_out(self) -> IntSpan:
+        """Rounds both boundaries outward to the smallest IntSpan enclosing this span."""
         start = int(math.floor(self.start + _SNAP_EPSILON))
         end = int(math.ceil(self.end - _SNAP_EPSILON))
-        return Span(start, max(1, end - start))
+        return IntSpan(start, max(1, end - start))
 
     def to_slice(self, mode: str = "round") -> slice:
         """Converts this continuous span into a discrete Python slice.
@@ -382,19 +400,83 @@ class Span:
         Uses start and length to guarantee that the discrete slice has an exact
         length of max(1, quantize(length)) without subpixel size drift.
         """
-        int_span = self.to_int(mode=mode)
-        start_idx = int(int_span.start)
-        return slice(start_idx, start_idx + int(int_span.length))
+        return self.to_int(mode=mode).to_slice()
+
+
+class IntSpan(Span):
+    """Discrete integer interval (start: int, length: int >= 1).
+
+    Operations with strictly integer operands stay IntSpan; mixing with
+    float or continuous Span promotes automatically to Span.
+    """
+
+    _start: int
+    _length: int
+
+    @overload
+    def __init__(self, length: int, /) -> None:
+        pass
+
+    @overload
+    def __init__(self, start: int, length: int, /) -> None:
+        pass
+
+    def __init__(self, first: int, second: int | None = None, /) -> None:
+        if second is None:
+            self._setup(0, first)
+        else:
+            self._setup(first, second)
+
+    def _setup(self, start: int, length: int) -> None:
+        if not _is_strict_int(start):
+            raise TypeError(f"IntSpan start must be an int, got {type(start).__name__}")
+        if not _is_strict_int(length):
+            raise TypeError(
+                f"IntSpan length must be an int, got {type(length).__name__}"
+            )
+        if length <= 0:
+            raise ValueError(f"length must be greater than 0 (length={length})")
+        self._start = start
+        self._length = length
+
+    def _result(self, start: int | float, length: int | float, *inputs: object) -> Span:
+        if all(_is_strict_int(v) or isinstance(v, IntSpan) for v in inputs):
+            return IntSpan(int(start), int(length))
+        return Span(start, length)
+
+    def __eq__(self, span: object) -> bool:
+        if isinstance(span, IntSpan):
+            return self._start == span._start and self._length == span._length
+        return super().__eq__(span)
+
+    def to_int(self, mode: str = "round") -> IntSpan:
+        """Return self since IntSpan is already discrete."""
+        return self
+
+    def round_out(self) -> IntSpan:
+        """Return self since IntSpan is already aligned to integer bounds."""
+        return self
+
+    def to_slice(self, mode: str = "round") -> slice:
+        """Return the exact discrete Python slice [start, start + length)."""
+        return slice(self._start, self._start + self._length)
 
 
 @dataclass(frozen=True)
-class Region:
-    x: Span
-    y: Span
+class Region(Generic[SpanT]):
+    x: SpanT
+    y: SpanT
+
+    def __post_init__(self) -> None:
+        if isinstance(self.x, IntSpan) != isinstance(self.y, IntSpan):
+            if isinstance(self.x, IntSpan):
+                object.__setattr__(self, "x", Span(self.x.start, self.x.length))
+            else:
+                object.__setattr__(self, "y", Span(self.y.start, self.y.length))
 
     @classmethod
-    def from_size(cls, width: float, height: float) -> Region:
-        return cls(Span(width), Span(height))
+    def from_size(cls, width: float, height: float) -> Region[Span]:
+        return cls(Span(width), Span(height))  # type: ignore[arg-type]
 
     @classmethod
     def from_rect(
@@ -403,8 +485,8 @@ class Region:
         y: float,
         width: float,
         height: float,
-    ) -> Region:
-        return cls(Span(x, width), Span(y, height))
+    ) -> Region[Span]:
+        return cls(Span(x, width), Span(y, height))  # type: ignore[arg-type]
 
     def __repr__(self) -> str:
         start = f"start=({self.x.start},{self.y.start})"
@@ -424,11 +506,11 @@ class Region:
         if isinstance(offset, Region):
             x, y = offset.x.start, offset.y.start
 
-        elif isinstance(offset, (tuple, Point)):
-            x, y = float(offset[0]), float(offset[1])
+        elif isinstance(offset, tuple):
+            x, y = offset[0], offset[1]
 
         elif isinstance(offset, (int, float, Real)):
-            x = y = float(offset)
+            x = y = offset
 
         else:
             raise TypeError(
@@ -465,18 +547,18 @@ class Region:
         span_op_y: Callable,
         all: float | tuple[float, float] | None = None,
         *,
-        left: float = 0.0,
-        right: float = 0.0,
-        top: float = 0.0,
-        bottom: float = 0.0,
+        left: float = 0,
+        right: float = 0,
+        top: float = 0,
+        bottom: float = 0,
     ) -> Region:
         if isinstance(all, (tuple, list)):
-            left = right = float(all[0])
-            top = bottom = float(all[1])
+            left = right = all[0]
+            top = bottom = all[1]
 
         elif isinstance(all, (int, float, Real)):
-            left = right = float(all)
-            top = bottom = float(all)
+            left = right = all
+            top = bottom = all
 
         return Region(
             span_op_x(before=left, after=right),
@@ -514,10 +596,10 @@ class Region:
         self,
         all: float | tuple[float, float] | None = None,
         *,
-        left: float = 0.0,
-        right: float = 0.0,
-        top: float = 0.0,
-        bottom: float = 0.0,
+        left: float = 0,
+        right: float = 0,
+        top: float = 0,
+        bottom: float = 0,
     ) -> Region:
         """Expands the region outward."""
         return self._apply_margins(
@@ -534,10 +616,10 @@ class Region:
         self,
         all: float | tuple[float, float] | None = None,
         *,
-        left: float = 0.0,
-        right: float = 0.0,
-        top: float = 0.0,
-        bottom: float = 0.0,
+        left: float = 0,
+        right: float = 0,
+        top: float = 0,
+        bottom: float = 0,
     ) -> Region:
         """Shrinks the region inward."""
         return self._apply_margins(
@@ -695,12 +777,12 @@ class Region:
         width = self.width * (height / self.height)
         return Region.from_rect(self.x.start, self.y.start, width, height)
 
-    def to_int(self, mode: str = "round") -> Region:
-        """Converts both X and Y spans into discrete integer spans."""
+    def to_int(self, mode: str = "round") -> Region[IntSpan]:
+        """Converts both X and Y spans into discrete IntSpans."""
         return Region(self.x.to_int(mode=mode), self.y.to_int(mode=mode))
 
-    def round_out(self) -> Region:
-        """Rounds both X and Y spans outward to the smallest integer region enclosing this region."""
+    def round_out(self) -> Region[IntSpan]:
+        """Rounds both X and Y spans outward to the smallest IntSpan Region enclosing this region."""
         return Region(self.x.round_out(), self.y.round_out())
 
     def to_slice(self, mode: str = "round") -> tuple[slice, slice]:

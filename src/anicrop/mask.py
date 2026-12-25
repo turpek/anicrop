@@ -19,8 +19,9 @@ from anicrop.transform import calculate_new_rect
 
 def _zero_outside_region(image: Image, region: Region) -> None:
     """Zero out all channels outside region so non-inverted masks clear surrounding padding."""
-    x0, y0 = region.top_left.to_int()
-    dw, dh = region.size.to_int()
+    region_int = region.to_int()
+    x0, y0 = region_int.top_left
+    dw, dh = region_int.size
     x1 = min(image.width, x0 + dw)
     y1 = min(image.height, y0 + dh)
     x0 = max(0, x0)

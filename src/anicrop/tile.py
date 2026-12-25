@@ -332,7 +332,7 @@ class TiledViewportRender:
         if view_region is None:
             output_region = surf_region
             if dst is not None:
-                expected_size = surf_region.to_int().size.to_int()
+                expected_size = surf_region.to_int().size
                 if dst.size != expected_size:
                     raise ValueError(
                         f"Expected dst size {expected_size}, got {dst.size}."
@@ -413,10 +413,10 @@ class TiledViewportRender:
         canvas_clip_grid = canvas_clip.to_int()
         output_grid = output_region.to_int()
 
-        u_min = int(canvas_clip_grid.x.start) - ox_int
-        u_max = int(canvas_clip_grid.x.end) - ox_int
-        v_min = int(canvas_clip_grid.y.start) - oy_int
-        v_max = int(canvas_clip_grid.y.end) - oy_int
+        u_min = canvas_clip_grid.x.start - ox_int
+        u_max = canvas_clip_grid.x.end - ox_int
+        v_min = canvas_clip_grid.y.start - oy_int
+        v_max = canvas_clip_grid.y.end - oy_int
 
         tx_min = math.floor(u_min / t)
         tx_max = math.floor((u_max - 1) / t)

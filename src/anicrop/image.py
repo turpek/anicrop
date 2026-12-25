@@ -251,8 +251,9 @@ class Image:
             else:
                 self[clipped] = fill_value
         else:
-            x1, y1 = clipped.top_left.to_int()
-            x2, y2 = clipped.bottom_right.to_int()
+            clipped_int = clipped.to_int()
+            x1, y1 = clipped_int.top_left
+            x2, y2 = clipped_int.bottom_right
 
             if target_alpha:
                 self[:y1, :, -1] = fill_value

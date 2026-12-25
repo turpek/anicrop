@@ -699,9 +699,9 @@ class EditShape:
             rx, ry, rw, rh = 0, 0, w_px, h_px
         else:
             full_bounds = Region.from_size(w_px, h_px)
-            clamped = full_bounds & roi.round_out()
-            rx, ry = clamped.top_left.to_int()
-            rw, rh = clamped.size.to_int()
+            clamped = (full_bounds & roi.round_out()).to_int()
+            rx, ry = clamped.top_left
+            rw, rh = clamped.size
 
         arr = self._render_roi_array(s, format, dt, rx, ry, rw, rh)
         return Image(arr, format)

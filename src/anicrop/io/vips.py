@@ -294,8 +294,9 @@ class PyvipsBackend(AbstractImageIO):
             resolved_format = format
 
         if roi is not None:
-            x, y = roi.top_left.to_int()
-            w, h = roi.size.to_int()
+            roi_int = roi.to_int()
+            x, y = roi_int.top_left
+            w, h = roi_int.size
             vips_img = vips_img.crop(x, y, w, h)
 
         data = _vips_to_numpy(vips_img)
@@ -397,8 +398,9 @@ class VipsStreamingBuffer(AbstractImageBuffer):
             self._target_format = target_format
 
         if roi is not None:
-            x1, y1 = roi.top_left.to_int()
-            w, h = roi.size.to_int()
+            roi_int = roi.to_int()
+            x1, y1 = roi_int.top_left
+            w, h = roi_int.size
             self._vimg = self._vimg.crop(x1, y1, w, h)
 
     @property

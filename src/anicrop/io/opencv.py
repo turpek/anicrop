@@ -140,8 +140,9 @@ def _apply_shrink_and_roi(
             data = data[..., np.newaxis]
 
     if roi is not None:
-        x1, y1 = roi.top_left.to_int()
-        x2, y2 = roi.bottom_right.to_int()
+        roi_int = roi.to_int()
+        x1, y1 = roi_int.top_left
+        x2, y2 = roi_int.bottom_right
         data = data[y1:y2, x1:x2]
 
     return data

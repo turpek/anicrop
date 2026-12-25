@@ -255,7 +255,7 @@ def warp_patch(
         )
 
         warp = WARP_MODE.get(warp_mode, warp_affine)
-        dest_size = dest_region.size.to_int()
+        dest_size = dest_region.to_int().size
         return warp(src_data, M_cv2, dest_size, interp, dst=dst, format=src_image.format, auto_pad=False)
 
     return None
@@ -835,7 +835,7 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         clip_canvas: bool = False,
     ) -> Image:
         if dst is not None:
-            expected_size = self._surface_region(surface).to_int().size.to_int()
+            expected_size = self._surface_region(surface).to_int().size
             if dst.size != expected_size:
                 raise ValueError(
                     f"Expected dst size {expected_size}, got {dst.size}."
@@ -885,12 +885,12 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
         effective_region: Region,
     ) -> Image:
         """Resolve a patch destination view from either a full-surface or patch-sized Image."""
-        surf_size = surf_region.to_int().size.to_int()
-        patch_size = effective_region.to_int().size.to_int()
+        surf_int = surf_region.to_int()
+        patch_int = effective_region.to_int()
+        surf_size = surf_int.size
+        patch_size = patch_int.size
         if dst.size == surf_size:
-            local_region = surf_region.to_int().overlap_with(
-                effective_region.to_int()
-            )
+            local_region = surf_int.overlap_with(patch_int)
             return dst.view(local_region)
         if dst.size == patch_size:
             return dst
