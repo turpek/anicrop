@@ -27,6 +27,7 @@ from anicrop.frame import (
 )
 from anicrop.image import Image, ImageFormat
 from anicrop.interfaces.buffer import AbstractScratchBuffer
+from anicrop.interfaces.cache import FullBakeCachedLayer
 from anicrop.interfaces.layer import AbstractBaseLayer, AbstractLeafLayer
 from anicrop.layer import EditLayer
 from anicrop.scratch import ScratchBuffer
@@ -738,13 +739,12 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
 
         return layer_image
 
-    def render_area(
+    def _render_uncached_area(
         self,
         layer: AbstractLeafLayer,
-        frame: FrameT,
+        frame: BaseFrame,
         interp: InterpMode = InterpMode.LANCZOS,
     ) -> Image | None:
-
         dst_region = frame.dst_region
         if dst_region is None:
             return None
@@ -770,6 +770,18 @@ class BaseRenderer[FrameT: BaseFrame](ABC):
 
         image = apply_post_processing(image, layer, frame, interp)
         return image
+
+    def render_area(
+        self,
+        layer: AbstractLeafLayer,
+        frame: FrameT,
+        interp: InterpMode = InterpMode.LANCZOS,
+    ) -> Image | None:
+        if frame.dst_region is None:
+            return None
+        if isinstance(layer, FullBakeCachedLayer):
+            return layer.render_full_bake(self._render_uncached_area, frame, interp)
+        return self._render_uncached_area(layer, frame, interp)
 
     def _compose(
         self,
