@@ -32,4 +32,4 @@ benchmarks/output/
 benchmarks/data/*.zarr/
 benchmarks/data/*.raw
 *.raw
-
+crop_gray_bands.py
