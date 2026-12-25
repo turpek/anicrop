@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from pytest import raises
 
-from anicrop.spatial import Point, Region, Span, SpanError
+from anicrop.spatial import IntSpan, Point, Region, Span, SpanError
 
 
 def test_Span_com_start_padrao():
@@ -727,3 +727,163 @@ def test_point_to_int_ignores_floating_point_noise():
     p = Point(39.99999999999999, 60.00000000000001)
     assert p.to_int(mode="floor") == (40, 60)
     assert p.to_int(mode="ceil") == (40, 60)
+
+
+def test_int_span_stores_strict_ints_and_supports_default_start():
+    """Ensure IntSpan keeps exact int start and length with default start=0."""
+    span = IntSpan(10)
+    shifted = IntSpan(-3, 5)
+
+    assert type(span.start) is int
+    assert type(span.length) is int
+    assert span == IntSpan(0, 10)
+    assert shifted.end == 2
+    assert type(shifted.end) is int
+    assert span.to_int() is span
+    assert span.round_out() is span
+    assert shifted.to_slice() == slice(-3, 2)
+
+
+@pytest.mark.parametrize(
+    ("args", "exc_type"),
+    [
+        pytest.param((1.5,), TypeError, id="float_length"),
+        pytest.param((0.5, 10), TypeError, id="float_start"),
+        pytest.param((True,), TypeError, id="bool_length"),
+        pytest.param((False, 10), TypeError, id="bool_start"),
+        pytest.param((0,), ValueError, id="zero_length"),
+        pytest.param((-2,), ValueError, id="negative_length"),
+    ],
+)
+def test_int_span_rejects_invalid_arguments(args, exc_type):
+    """Reject non-int, bool, or non-positive IntSpan arguments."""
+    with raises(exc_type):
+        IntSpan(*args)
+
+
+@pytest.mark.parametrize(
+    ("result", "expected_type", "expected"),
+    [
+        pytest.param(IntSpan(2, 10) + 3, IntSpan, IntSpan(5, 10), id="add_int"),
+        pytest.param(IntSpan(2, 10) - 3, IntSpan, IntSpan(-1, 10), id="sub_int"),
+        pytest.param(
+            IntSpan(2, 10) + IntSpan(4, 3), IntSpan, IntSpan(6, 10), id="add_int_span"
+        ),
+        pytest.param(
+            IntSpan(0, 10) & IntSpan(4, 10), IntSpan, IntSpan(4, 6), id="and_int_span"
+        ),
+        pytest.param(
+            IntSpan(0, 10) | IntSpan(4, 10), IntSpan, IntSpan(0, 14), id="or_int_span"
+        ),
+        pytest.param(
+            IntSpan(2, 10).expand(3), IntSpan, IntSpan(-1, 16), id="expand_int"
+        ),
+        pytest.param(
+            IntSpan(0, 10).shrink(before=2, after=3),
+            IntSpan,
+            IntSpan(2, 5),
+            id="shrink_int",
+        ),
+        pytest.param(
+            IntSpan(0, 10).align(IntSpan(0, 20), 1),
+            IntSpan,
+            IntSpan(10, 10),
+            id="align_int_factor",
+        ),
+        pytest.param(
+            IntSpan(0, 10).replace(4), IntSpan, IntSpan(4, 10), id="replace_int"
+        ),
+        pytest.param(IntSpan(2, 10) + 0.5, Span, Span(2.5, 10.0), id="promote_add_float"),
+        pytest.param(IntSpan(2, 10) - 0.5, Span, Span(1.5, 10.0), id="promote_sub_float"),
+        pytest.param(
+            IntSpan(0, 10) & Span(4.5, 10.0),
+            Span,
+            Span(4.5, 5.5),
+            id="promote_and_span",
+        ),
+        pytest.param(
+            IntSpan(0, 10) | Span(4.5, 10.0),
+            Span,
+            Span(0.0, 14.5),
+            id="promote_or_span",
+        ),
+        pytest.param(
+            IntSpan(2, 10).expand(after=1.5),
+            Span,
+            Span(2.0, 11.5),
+            id="promote_expand_float",
+        ),
+        pytest.param(
+            IntSpan(0, 10).shrink(before=1.5),
+            Span,
+            Span(1.5, 8.5),
+            id="promote_shrink_float",
+        ),
+        pytest.param(
+            IntSpan(0, 10).align(IntSpan(0, 20), 0.5),
+            Span,
+            Span(5.0, 10.0),
+            id="promote_align_float_factor",
+        ),
+        pytest.param(
+            IntSpan(0, 10).replace(4.5), Span, Span(4.5, 10.0), id="promote_replace_float"
+        ),
+    ],
+)
+def test_int_span_closure_and_promotion(result, expected_type, expected):
+    """Preserve IntSpan for integer operations and promote to Span for floats."""
+    assert type(result) is expected_type
+    assert result == expected
+
+
+def test_int_span_equality_with_span_is_symmetric():
+    """Compare IntSpan strictly with IntSpan and numerically with Span."""
+    assert IntSpan(0, 10) == Span(0.0, 10.0)
+    assert Span(0.0, 10.0) == IntSpan(0, 10)
+    assert IntSpan(0, 10) != IntSpan(0, 11)
+    assert Span(0.0, 10.0).to_int() == IntSpan(0, 10)
+    assert type(Span(0.0, 10.0).to_int()) is IntSpan
+
+
+def test_region_to_int_returns_int_span_region_with_int_properties_and_promotion():
+    """Keep Region[IntSpan] closed under integer ops and promote when mixed with floats."""
+    subpixel = Region.from_rect(0.0, 0.0, 0.3, 10.0)
+    discrete = subpixel.to_int()
+
+    assert type(discrete.x) is IntSpan
+    assert type(discrete.y) is IntSpan
+    assert discrete.size == (1, 10)
+    assert type(discrete.size[0]) is int
+    assert type(discrete.size[1]) is int
+    assert type(discrete.top_left[0]) is int
+    assert type(discrete.bottom_right[0]) is int
+
+    shifted = discrete + (5, 2)
+    assert type(shifted.x) is IntSpan
+    assert shifted == Region(IntSpan(5, 1), IntSpan(2, 10))
+
+    expanded = discrete.expand(left=2)
+    assert type(expanded.x) is IntSpan
+    assert expanded.x == IntSpan(-2, 3)
+
+    overlap = Region(IntSpan(0, 20), IntSpan(0, 20)).overlap_with(
+        Region(IntSpan(5, 10), IntSpan(4, 8))
+    )
+    assert type(overlap.x) is IntSpan
+    assert overlap == Region(IntSpan(5, 10), IntSpan(4, 8))
+
+    promoted_shift = discrete + (0.5, 0)
+    assert type(promoted_shift.x) is Span
+    assert type(promoted_shift.y) is Span
+
+    promoted_expand = discrete.expand(left=1.5)
+    assert type(promoted_expand.x) is Span
+    assert type(promoted_expand.y) is Span
+
+    mixed_ctor = Region(IntSpan(0, 5), Span(0.0, 5.0))
+    assert type(mixed_ctor.x) is Span
+    assert type(mixed_ctor.y) is Span
+
+    promoted_replace = discrete.replace(x=2.5)
+    assert type(promoted_replace.x) is Span
+    assert type(promoted_replace.y) is Span

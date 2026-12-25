@@ -47,7 +47,7 @@ from .scratch import ScratchBuffer
 from .selection import Selection
 from .shape import EditShape
 from .shape_layer import ShapeLayer
-from .spatial import Point, Region, Span
+from .spatial import IntSpan, Point, Region, Span
 from .stack import NamedStack
 from .style import (
     DropShadowEffect,
@@ -107,6 +107,7 @@ __all__ = [
     "ArcPath",
     "WavePath",
     "BezierPath",
+    "IntSpan",
     "Point",
     "Region",
     "Span",
