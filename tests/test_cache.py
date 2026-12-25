@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from anicrop.cache import (
     CachedGroupView,
@@ -284,20 +285,26 @@ def test_layer_cache_with_effects_and_mask_preserves_baked_warp():
     out_clean = renderer.render_scene([layer], canvas)
     status = cache.get_state(layer)
 
+    # Full-bake includes the 6px blur padding around the 40x40 layer (52x52 total)
     assert status is not None
     assert status.baked_warp is not None
     assert status.baked_effects is not None
-    assert np.all(status.baked_warp[..., 3] == 128)
-    assert np.all(status.baked_effects[..., 3] == 128)
-    np.testing.assert_array_equal(out_cold[...], out_clean[...])
-    np.testing.assert_array_equal(out_warm[...], out_clean[...])
+    assert status.baked_warp.size == (52, 52)
+    assert np.all(status.baked_warp[...][6:46, 6:46, 3] == 128)
+    np.testing.assert_array_equal(out_cold[...], out_warm[...])
 
-    # Mutar a mascara invalida o cache e re-renderiza batendo com o render limpo
+    # Unclipped ground truth matches the cached render bit-for-bit
+    unclipped_canvas = Canvas(Region.from_rect(-6, -6, 52, 52))
+    out_gt = renderer.render_scene([layer], unclipped_canvas)[6:46, 6:46]
+    np.testing.assert_array_equal(out_cold[...], out_gt)
+    assert not np.array_equal(out_clean[...], out_gt)
+
+    # Mutar a mascara invalida o cache e re-renderiza batendo com o ground truth
     layer.mask[...] = 255
     assert cache.is_dirty(layer) is True
     out_after = renderer.render_scene([layer], canvas, cache=cache)
-    out_after_clean = renderer.render_scene([layer], canvas)
-    np.testing.assert_array_equal(out_after[...], out_after_clean[...])
+    out_after_gt = renderer.render_scene([layer], unclipped_canvas)[6:46, 6:46]
+    np.testing.assert_array_equal(out_after[...], out_after_gt)
 
 
 class CountingDynamicEffect(Effect):
@@ -460,15 +467,15 @@ def test_layer_cache_activates_layer_fully_inside_effective_region():
     assert isinstance(view, CachedLayerView)
 
 
-def test_layer_cache_skips_layer_when_effective_region_alters_size():
-    """Valida se camada parcialmente cortada pela effective_region retorna a Layer crua."""
+def test_layer_cache_wraps_layer_when_effective_region_alters_size():
+    """Wrap layers that fit max_bake_bytes even when effective_region clips them."""
     layer = Layer(make_img(40, 40))
     cache = LayerCache()
     cache.register(layer)
 
     effective_region = Region.from_rect(0, 0, 20, 20)
     result = cache.wrap(layer, effective_region=effective_region)
-    assert result is layer
+    assert isinstance(result, CachedLayerView)
 
 
 def test_layer_cache_render_patch_preserves_full_baked_warp():
@@ -1043,8 +1050,8 @@ def test_layer_cache_invalidates_on_layer_format_change():
     assert np.array_equal(out_cached[...], out_clean[...])
 
 
-def test_layer_cache_invalidates_when_layer_clips_canvas_edge():
-    """Valida que arrastar camada parcialmente para fora da borda do canvas invalida baked_warp."""
+def test_layer_cache_reuses_full_bake_when_layer_clips_canvas_edge():
+    """Reuse full baked_warp and produce exact output when dragging a layer past the canvas edge."""
     canvas = Canvas.from_size(100, 100)
     layer = Layer(make_img(40, 40, color=(10, 200, 100, 255)))
     layer.region = Region.from_rect(20, 20, 40, 40)
@@ -1062,7 +1069,7 @@ def test_layer_cache_invalidates_when_layer_clips_canvas_edge():
     out_cached = renderer.render_scene([layer], canvas, cache=cache)
     out_clean = renderer.render_scene([layer], canvas)
 
-    assert status.baked_warp is not orig_warp
+    assert status.baked_warp is orig_warp
     assert np.array_equal(out_cached[...], out_clean[...])
 
 
@@ -1157,8 +1164,8 @@ def test_layer_cache_invalidates_warp_when_effect_padding_changes():
     assert np.array_equal(out_cached[...], out_clean[...])
 
 
-def test_layer_cache_invalidates_when_clip_offset_changes_with_same_clip_size():
-    """Valida que mover camada recortada da borda esquerda para a direita com mesmo clip_size invalida o cache."""
+def test_layer_cache_reuses_full_bake_when_clip_offset_changes_with_same_clip_size():
+    """Reuse full baked_warp and slice the correct half when moving from the left to right edge."""
     data = np.zeros((100, 100, 4), dtype=np.uint8)
     data[:, :50] = [255, 0, 0, 255]
     data[:, 50:] = [0, 0, 255, 255]
@@ -1172,12 +1179,16 @@ def test_layer_cache_invalidates_when_clip_offset_changes_with_same_clip_size():
     # Borda esquerda: mostra 40x100 azul
     layer.region = Region.from_rect(-60, 0, 100, 100)
     out_left = renderer.render_scene([layer], canvas, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
     np.testing.assert_array_equal(out_left[50, 20], [0, 0, 255, 255])
 
-    # Borda direita: mesmo clip_size (40x100), mas deve mostrar vermelho
+    # Borda direita: mesmo clip_size (40x100), reutiliza bake completo e mostra vermelho
     layer.region = Region.from_rect(60, 0, 100, 100)
-    assert cache.is_dirty(layer, surface=canvas) is True
+    assert cache.is_dirty(layer, surface=canvas) is False
     out_right = renderer.render_scene([layer], canvas, cache=cache)
+    assert status.baked_warp is orig_warp
     np.testing.assert_array_equal(out_right[50, 80], [255, 0, 0, 255])
     cache.close()
 
@@ -1295,33 +1306,31 @@ def test_layer_cache_invalidates_when_interp_mode_changes():
     out_lanczos = renderer.render_scene(
         [layer], canvas, interp=InterpMode.LANCZOS, cache=cache
     )
+    # Compare against unclipped ground truth matching the full-layer bake origin
+    gt_canvas = Canvas(layer.global_region.round_out())
     ref_lanczos = renderer.render_scene(
-        [layer], canvas, interp=InterpMode.LANCZOS
-    )
+        [layer], gt_canvas, interp=InterpMode.LANCZOS
+    )[6:84, 6:84]
     ref_nearest = renderer.render_scene(
-        [layer], canvas, interp=InterpMode.NEAREST
-    )
+        [layer], gt_canvas, interp=InterpMode.NEAREST
+    )[6:84, 6:84]
 
     assert status.baked_warp is not warp_nearest
-    np.testing.assert_array_equal(out_nearest[...], ref_nearest[...])
-    np.testing.assert_array_equal(out_lanczos[...], ref_lanczos[...])
+    np.testing.assert_array_equal(out_nearest[0:78, 0:78], ref_nearest)
+    np.testing.assert_array_equal(out_lanczos[0:78, 0:78], ref_lanczos)
     assert not np.array_equal(out_nearest[...], out_lanczos[...])
     cache.close()
 
 
 def test_layer_cache_wrap_uses_screen_space_bounds_for_viewport_patch():
-    """Ensure ViewportRender.render_patch compares effective_region in screen space, caching enclosed layers and bypassing clipped ones."""
+    """Cache both enclosed and clipped layers within max_bake_bytes and match clean patch output."""
     canvas = Canvas.from_size(1000, 800)
     vp = Viewport((400, 300), canvas=canvas)
     vp.layout.fit(canvas)
 
-    # Layer inside canvas: in screen space it sits fully inside canvas_screen_rect,
-    # even though its canvas-space coordinates (200..400, 200..400) lie outside the small screen rect.
     inside = Layer(make_img(200, 200, (255, 0, 0, 255)))
     inside.region = Region.from_rect(200, 200, 200, 200)
 
-    # Layer sticking out past the right edge of canvas: its screen bounds are clipped by canvas_screen_rect,
-    # even if canvas-space coords partially overlapped numerically.
     clipped = Layer(make_img(200, 200, (0, 255, 0, 255)))
     clipped.region = Region.from_rect(900, 200, 200, 200)
 
@@ -1337,7 +1346,7 @@ def test_layer_cache_wrap_uses_screen_space_bounds_for_viewport_patch():
     wrapped_clipped = cache.wrap(clipped, canvas_screen_rect, surface=vp)
 
     assert isinstance(wrapped_inside, CachedLayerView)
-    assert wrapped_clipped is clipped
+    assert isinstance(wrapped_clipped, CachedLayerView)
 
     renderer = ViewportRender()
     patch_cached = renderer.render_patch(
@@ -1351,12 +1360,12 @@ def test_layer_cache_wrap_uses_screen_space_bounds_for_viewport_patch():
     assert patch_clean is not None
     np.testing.assert_array_equal(patch_cached[...], patch_clean[...])
     assert cache.get_state(inside).baked_warp is not None  # type: ignore[union-attr]
-    assert cache.get_state(clipped).baked_warp is None  # type: ignore[union-attr]
+    assert cache.get_state(clipped).baked_warp is not None  # type: ignore[union-attr]
     cache.close()
 
 
-def test_layer_cache_supports_render_canvas_hits_and_invalidates_against_render_scene():
-    """Ensure render_canvas caches canvas-clipped layers and invalidates when switching to unclipped render_scene."""
+def test_layer_cache_supports_render_canvas_and_shares_bake_with_render_scene():
+    """Share one unclipped full-layer bake between render_canvas and unclipped render_scene."""
     canvas = Canvas.from_size(100, 100)
     vp = Viewport((200, 200), canvas=canvas, bg_color=(40, 40, 40, 255))
     vp.layout.pin((50, 50))
@@ -1376,18 +1385,122 @@ def test_layer_cache_supports_render_canvas_hits_and_invalidates_against_render_
     baked_canvas = status.baked_warp
     assert baked_canvas is not None
     assert cache.is_dirty(layer, surface=vp, interp=InterpMode.NEAREST, clip_canvas=True) is False
-    assert cache.is_dirty(layer, surface=vp, interp=InterpMode.NEAREST, clip_canvas=False) is True
+    assert cache.is_dirty(layer, surface=vp, interp=InterpMode.NEAREST, clip_canvas=False) is False
 
     # Second render_canvas reuses baked_warp
     _ = renderer.render_canvas([layer], vp, interp=InterpMode.NEAREST, cache=cache)
     assert status.baked_warp is baked_canvas
 
-    # Switching to unclipped render_scene invalidates and renders the overflowing region
+    # Switching to unclipped render_scene reuses the same full bake and reveals overflowing pixels
     unclipped = renderer.render_scene(
         [layer], vp, interp=InterpMode.NEAREST, cache=cache
     )
     assert first_canvas is not None
-    assert status.baked_warp is not baked_canvas
+    assert status.baked_warp is baked_canvas
     np.testing.assert_array_equal(first_canvas[100, 165], [40, 40, 40, 255])
     np.testing.assert_array_equal(unclipped[100, 165], [255, 0, 0, 255])
     cache.close()
+
+
+@pytest.mark.parametrize(
+    ("zoom", "pan_offsets"),
+    [
+        pytest.param(1.0, [(0, 0), (-40, 0), (40, -30), (0, 25)], id="fit_crossing_edges"),
+        pytest.param(2.0, [(0, 0), (-20, -15), (30, 10), (-50, 20)], id="zoom2x_crossing_edges"),
+    ],
+)
+def test_layer_cache_full_bake_pan_hits_across_viewport_edges(
+    zoom: float,
+    pan_offsets: list[tuple[float, float]],
+):
+    """Keep a single full-layer baked_warp warm across pan offsets crossing viewport edges."""
+    canvas = Canvas.from_size(120, 90)
+    vp = Viewport((120, 90), canvas=canvas)
+    vp.zoom = zoom
+
+    data = np.zeros((90, 120, 4), dtype=np.uint8)
+    data[:, :60] = [255, 0, 0, 255]
+    data[:, 60:] = [0, 0, 255, 255]
+    layer = Layer(Image(data, ImageFormat.RGBA))
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = ViewportRender()
+
+    vp.region = Region.from_rect(pan_offsets[0][0], pan_offsets[0][1], 120, 90)
+    first_out = renderer.render_scene([layer], vp, interp=InterpMode.NEAREST, cache=cache)
+    first_ref = renderer.render_scene([layer], vp, interp=InterpMode.NEAREST)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
+    assert orig_warp is not None
+    np.testing.assert_array_equal(first_out[...], first_ref[...])
+
+    for dx, dy in pan_offsets[1:]:
+        vp.region = Region.from_rect(dx, dy, 120, 90)
+        out = renderer.render_scene([layer], vp, interp=InterpMode.NEAREST, cache=cache)
+        ref = renderer.render_scene([layer], vp, interp=InterpMode.NEAREST)
+        assert status.baked_warp is orig_warp
+        np.testing.assert_array_equal(out[...], ref[...])
+    cache.close()
+
+
+def test_layer_cache_full_bake_fractional_pan_stays_warm():
+    """Reuse full-layer baked_warp without size errors during fractional panning."""
+    canvas = Canvas.from_size(200, 200)
+    vp = Viewport((100, 100), canvas=canvas)
+    layer = Layer(make_img(100, 100, (10, 120, 240, 255)))
+    layer.region = Region.from_rect(0, 0, 100, 100)
+
+    cache = LayerCache()
+    cache.register(layer)
+    renderer = ViewportRender()
+
+    renderer.render_scene([layer], vp, interp=InterpMode.NEAREST, cache=cache)
+    status = cache.get_state(layer)
+    assert status is not None
+    orig_warp = status.baked_warp
+
+    for tx in (0.2, 0.6, -10.2, -10.6):
+        vp.region = Region.from_rect(tx, 0.0, 100, 100)
+        out = renderer.render_scene([layer], vp, interp=InterpMode.NEAREST, cache=cache)
+        assert out.size == (100, 100)
+        assert status.baked_warp is orig_warp
+    cache.close()
+
+
+@pytest.mark.parametrize(
+    ("image_format", "dtype", "max_bake_bytes", "expect_wrapped"),
+    [
+        pytest.param(ImageFormat.GRAY, np.uint8, 40 * 40 * 1, True, id="gray_u8_fits"),
+        pytest.param(ImageFormat.GRAY, np.uint8, 40 * 40 * 1 - 1, False, id="gray_u8_exceeds"),
+        pytest.param(ImageFormat.RGBA, np.uint8, 40 * 40 * 4, True, id="rgba_u8_fits"),
+        pytest.param(ImageFormat.RGBA, np.uint8, 40 * 40 * 4 - 1, False, id="rgba_u8_exceeds"),
+        pytest.param(ImageFormat.RGBA, np.uint16, 40 * 40 * 8, True, id="rgba_u16_fits"),
+        pytest.param(ImageFormat.RGBA, np.uint16, 40 * 40 * 4, False, id="rgba_u16_exceeds_u8_budget"),
+        pytest.param(ImageFormat.RGBA, np.float32, 40 * 40 * 16, True, id="rgba_f32_fits"),
+        pytest.param(ImageFormat.RGBA, np.float32, 40 * 40 * 8, False, id="rgba_f32_exceeds_u16_budget"),
+    ],
+)
+def test_layer_cache_respects_max_bake_bytes_across_dtypes(
+    image_format: ImageFormat,
+    dtype: np.dtype,
+    max_bake_bytes: int,
+    expect_wrapped: bool,
+):
+    """Compute full-bake budget from actual channel count and dtype itemsize."""
+    channels = image_format.channels
+    shape = (40, 40) if channels == 1 else (40, 40, channels)
+    layer = Layer(Image(np.zeros(shape, dtype=dtype), image_format))
+    cache = LayerCache(max_bake_bytes=max_bake_bytes)
+    cache.register(layer)
+
+    result = cache.wrap(layer, effective_region=Region.from_rect(0, 0, 20, 20))
+    assert isinstance(result, CachedLayerView) is expect_wrapped
+
+
+@pytest.mark.parametrize("bad_budget", [pytest.param(0, id="zero"), pytest.param(-10, id="negative")])
+def test_layer_cache_rejects_non_positive_max_bake_bytes(bad_budget: int):
+    """Raise ValueError when max_bake_bytes is not strictly positive."""
+    with pytest.raises(ValueError, match="max_bake_bytes"):
+        LayerCache(max_bake_bytes=bad_budget)

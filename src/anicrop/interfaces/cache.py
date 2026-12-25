@@ -6,9 +6,24 @@ from typing import TYPE_CHECKING, Any, Protocol, Sequence, runtime_checkable
 if TYPE_CHECKING:
     from anicrop.container import BaseLayer, Container
     from anicrop.enums import InterpMode
-    from anicrop.frame import SurfaceProtocol
+    from anicrop.frame import BaseFrame, SurfaceProtocol
+    from anicrop.image import Image
     from anicrop.interfaces.layer import AbstractLeafLayer
     from anicrop.spatial import Region
+
+
+@runtime_checkable
+class FullBakeCachedLayer(Protocol):
+    """Protocol for cached layer views supporting unclipped full-layer baking and slicing."""
+
+    def render_full_bake(
+        self,
+        render_fn: Any,
+        frame: BaseFrame,
+        interp: InterpMode,
+    ) -> Image | None:
+        """Render the layer using a full-bounds bake and return the slice for frame.dst_region."""
+        ...
 
 
 @runtime_checkable

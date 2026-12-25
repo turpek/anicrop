@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence
 from weakref import WeakKeyDictionary, ref
@@ -9,12 +10,12 @@ import numpy as np
 from anicrop.container import BaseLayer, Container, GroupLayer
 from anicrop.edit_layer import EditStack
 from anicrop.effect import BoundEffect, Effect, EffectStack
-from anicrop.frame import clip_to_discrete_grid, expand_bounds
-from anicrop.interfaces.cache import AbstractLayerCache, Cacheable
+from anicrop.frame import BaseFrame, clip_to_discrete_grid, expand_bounds
+from anicrop.interfaces.cache import AbstractLayerCache, Cacheable, FullBakeCachedLayer
 from anicrop.interfaces.container import AbstractGroupLayer
 from anicrop.interfaces.layer import AbstractLeafLayer
 from anicrop.layer import Layer
-from anicrop.spatial import Point, Region, rect_to_region
+from anicrop.spatial import IntSpan, Point, Region, rect_to_region
 from anicrop.transform import calculate_new_rect
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from anicrop.image import Image
 
 RenderKey = tuple[Any, ...]
+DEFAULT_MAX_BAKE_BYTES = 64 * 1024 * 1024
 
 
 def is_cacheable_effect(effect: Effect) -> bool:
@@ -168,17 +170,80 @@ def _compute_surface_key(
     return (1.0, 1.0, 1.0, 1.0), clip_rel
 
 
+def _full_bake_grid(bounds: Region) -> Region[IntSpan]:
+    """Return the integer pixel grid enclosing bounds."""
+    x0 = math.floor(float(bounds.x.start))
+    y0 = math.floor(float(bounds.y.start))
+    x1 = math.ceil(float(bounds.x.end))
+    y1 = math.ceil(float(bounds.y.end))
+    return Region.from_rect(x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+
+
+def _estimate_bake_bytes(
+    region: Region,
+    image_format: ImageFormat,
+    dtype: np.dtype,
+) -> int:
+    """Estimate pixel buffer footprint in bytes for baking region."""
+    grid = region.to_int()
+    return (
+        int(grid.width)
+        * int(grid.height)
+        * image_format.channels
+        * np.dtype(dtype).itemsize
+    )
+
+
+def _full_bake_fits(
+    layer: AbstractLeafLayer,
+    bounds: Region,
+    max_bake_bytes: int,
+) -> bool:
+    """Return True when baking the full unclipped layer bounds fits within max_bake_bytes."""
+    dtype = _resolve_layer_dtype(layer)
+    bake_grid = _full_bake_grid(bounds)
+    return _estimate_bake_bytes(bake_grid, layer.format, dtype) <= max_bake_bytes
+
+
+def _grid_contains(outer: Region, inner: Region) -> bool:
+    """Return True when integer grid outer fully contains inner."""
+    return (
+        outer.x.start <= inner.x.start
+        and outer.x.end >= inner.x.end
+        and outer.y.start <= inner.y.start
+        and outer.y.end >= inner.y.end
+    )
+
+
 def _compute_render_key(
     layer: AbstractLeafLayer,
     surface: SurfaceProtocol | None,
     interp: InterpMode | None = None,
     *,
     clip_canvas: bool = False,
+    full_bake: bool = False,
 ) -> RenderKey:
     """Calcula a assinatura completa de saída/geometria que governa o baked_warp."""
-    view_scale, clip_size = _compute_surface_key(
-        layer, surface, clip_canvas=clip_canvas
-    )
+    if full_bake:
+        if (
+            surface is not None
+            and hasattr(surface, "roi_matrix")
+            and hasattr(surface, "fit_matrix")
+        ):
+            vp: Any = surface
+            view_scale = (
+                float(vp.scale.sx),
+                float(vp.scale.sy),
+                float(vp._fit.sx),
+                float(vp._fit.sy),
+            )
+        else:
+            view_scale = (1.0, 1.0, 1.0, 1.0)
+        clip_size: Region | None = None
+    else:
+        view_scale, clip_size = _compute_surface_key(
+            layer, surface, clip_canvas=clip_canvas
+        )
     padding_matrix = _resolve_padding_matrix(layer, surface)
     return (
         layer.global_region.size,
@@ -190,6 +255,30 @@ def _compute_render_key(
         clip_size,
         interp,
     )
+
+
+class _FullBakeFrame(BaseFrame):
+    """Unclipped frame used to bake a layer's full surface bounds into cache."""
+
+    def __init__(
+        self,
+        base: BaseLayer,
+        surface: SurfaceProtocol,
+        matrix: np.ndarray,
+        bake_grid: Region,
+        unpadded_bounds: Region | None = None,
+    ) -> None:
+        self.base = base
+        self.local = False
+        self._bounds = bake_grid
+        self._unpadded_bounds = (
+            unpadded_bounds if unpadded_bounds is not None else bake_grid
+        )
+        self._matrix = matrix
+        self._view_region = None
+        self.surface = surface
+        self._dst_region = bake_grid
+        self._src_region = Region.from_size(*bake_grid.size)
 
 
 class LayerFrameState:
@@ -210,6 +299,9 @@ class LayerFrameState:
         self.baked_frame_offset: Region | None = None
         self.baked_interp: InterpMode | None = None
         self.baked_render_key: RenderKey | None = None
+        self.baked_bounds: Region | None = None
+        self.baked_origin_bias: tuple[int, int] = (0, 0)
+        self.baked_is_full: bool = False
 
         self.baked_edits_snapshot: tuple[tuple[ref[EditLayer], dict[str, Any]], ...] = ()
         self.baked_effects_snapshot: tuple[tuple[ref[Effect], dict[str, Any]], ...] = ()
@@ -238,6 +330,9 @@ class LayerFrameState:
             self.baked_mask_snapshot = None
             self.baked_interp = None
             self.baked_render_key = None
+            self.baked_bounds = None
+            self.baked_origin_bias = (0, 0)
+            self.baked_is_full = False
 
 
 def wrap_background(
@@ -304,7 +399,15 @@ class _PassThroughMask:
 class CachedLayerView:
     """View efêmera e isolada de uma Layer para 1 render sem mutar a Layer original."""
 
-    __slots__ = ("_layer", "edits", "effects", "background", "mask")
+    __slots__ = (
+        "_layer",
+        "edits",
+        "effects",
+        "background",
+        "mask",
+        "_full_bake_status",
+        "_full_bake_fast_hit",
+    )
 
     def __init__(
         self,
@@ -313,12 +416,90 @@ class CachedLayerView:
         effects: EffectStack,
         background: Callable[..., Any],
         mask: Any = None,
+        full_bake_status: LayerFrameState | None = None,
+        full_bake_fast_hit: Image | None = None,
     ) -> None:
         object.__setattr__(self, "_layer", layer)
         object.__setattr__(self, "edits", edits)
         object.__setattr__(self, "effects", effects)
         object.__setattr__(self, "background", background)
         object.__setattr__(self, "mask", mask)
+        object.__setattr__(self, "_full_bake_status", full_bake_status)
+        object.__setattr__(self, "_full_bake_fast_hit", full_bake_fast_hit)
+
+    def render_full_bake(
+        self,
+        render_fn: Callable[..., Image | None],
+        frame: BaseFrame,
+        interp: InterpMode,
+    ) -> Image | None:
+        """Render the layer using a full-bounds bake and return the slice for frame.dst_region."""
+        status: LayerFrameState | None = self._full_bake_status
+        dst_region = frame.dst_region
+        if status is None or dst_region is None or getattr(frame, "local", False):
+            return render_fn(self, frame, interp)
+
+        dst_grid = dst_region.to_int()
+        curr_bounds = frame.bounds
+
+        with status._lock:
+            if status.baked_is_full and status.baked_warp is not None:
+                px = int(round(float(curr_bounds.x.start))) - status.baked_origin_bias[0]
+                py = int(round(float(curr_bounds.y.start))) - status.baked_origin_bias[1]
+                placed_grid = Region.from_rect(
+                    px, py, status.baked_warp.width, status.baked_warp.height
+                )
+                if _grid_contains(placed_grid, dst_grid):
+                    src_slice = placed_grid.overlap_with(dst_grid)
+                    fast_hit: Image | None = self._full_bake_fast_hit
+                    if fast_hit is not None:
+                        return fast_hit.view(src_slice)
+                    bake_frame = _FullBakeFrame(
+                        self._layer,
+                        frame.surface,
+                        frame.matrix,
+                        placed_grid,
+                        frame._unpadded_bounds,
+                    )
+                    full_img = render_fn(self, bake_frame, interp)
+                    if full_img is None:
+                        return None
+                    return full_img.view(src_slice)
+
+                status.release_all()
+                fresh_view = _build_cached_view(
+                    self._layer,
+                    status,
+                    surface=frame.surface,
+                    interp=interp,
+                    full_bake=True,
+                )
+                target_view: CachedLayerView = fresh_view
+            else:
+                target_view = self
+
+            bake_grid = _full_bake_grid(curr_bounds)
+            bias = (
+                int(round(float(curr_bounds.x.start))) - int(bake_grid.x.start),
+                int(round(float(curr_bounds.y.start))) - int(bake_grid.y.start),
+            )
+            bake_frame = _FullBakeFrame(
+                self._layer,
+                frame.surface,
+                frame.matrix,
+                bake_grid,
+                frame._unpadded_bounds,
+            )
+            full_img = render_fn(target_view, bake_frame, interp)
+            if full_img is None:
+                return None
+
+            status.baked_bounds = bake_grid
+            status.baked_origin_bias = bias
+            status.baked_is_full = True
+            if _grid_contains(bake_grid, dst_grid):
+                return full_img.view(bake_grid.overlap_with(dst_grid))
+            return full_img
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._layer, name)
@@ -358,6 +539,7 @@ class CachedGroupView:
 BaseLayer.register(CachedLayerView)
 AbstractLeafLayer.register(CachedLayerView)
 Layer.register(CachedLayerView)
+FullBakeCachedLayer.register(CachedLayerView)
 BaseLayer.register(CachedGroupView)
 Container.register(CachedGroupView)
 AbstractGroupLayer.register(CachedGroupView)
@@ -493,6 +675,7 @@ def _build_cached_view(
     interp: InterpMode | None = None,
     *,
     clip_canvas: bool = False,
+    full_bake: bool = False,
 ) -> CachedLayerView:
     """Constrói uma CachedLayerView isolada para a camada sem mutar a Layer real."""
     view_bg_calls = [0]
@@ -501,7 +684,11 @@ def _build_cached_view(
     with status._lock:
         effective_interp = interp if interp is not None else status.baked_interp
         render_key = _compute_render_key(
-            layer, surface, interp=effective_interp, clip_canvas=clip_canvas
+            layer,
+            surface,
+            interp=effective_interp,
+            clip_canvas=clip_canvas,
+            full_bake=full_bake,
         )
         status.background_calls = 0
 
@@ -677,7 +864,28 @@ def _build_cached_view(
                 )
             ])
 
-    return CachedLayerView(layer, view_edits, view_effects, bg_fn, mask=view_mask)
+        fast_hit_img: Image | None = None
+        if (
+            full_bake
+            and status.baked_is_full
+            and is_delta_mode
+            and not has_new_edits
+            and not has_dynamic
+        ):
+            if not static_effects:
+                fast_hit_img = status.baked_warp
+            elif status.baked_effects is not None:
+                fast_hit_img = status.baked_effects
+
+    return CachedLayerView(
+        layer,
+        view_edits,
+        view_effects,
+        bg_fn,
+        mask=view_mask,
+        full_bake_status=status if full_bake else None,
+        full_bake_fast_hit=fast_hit_img,
+    )
 
 
 def _unwrap_cache_target(obj: Any) -> Any:
@@ -697,11 +905,21 @@ def _unwrap_cache_target(obj: Any) -> Any:
 class LayerCache(AbstractLayerCache):
     """Gerenciador central de cache incremental baseado em CachedLayerView."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_bake_bytes: int = DEFAULT_MAX_BAKE_BYTES) -> None:
+        if max_bake_bytes <= 0:
+            raise ValueError(
+                f"max_bake_bytes must be positive, got {max_bake_bytes}."
+            )
+        self._max_bake_bytes = int(max_bake_bytes)
         self._lock = threading.RLock()
         self._states: WeakKeyDictionary[AbstractLeafLayer, LayerFrameState] = (
             WeakKeyDictionary()
         )
+
+    @property
+    def max_bake_bytes(self) -> int:
+        """Maximum byte budget for pan-invariant full-layer bakes."""
+        return self._max_bake_bytes
 
     def register(self, item: AbstractLeafLayer | Container) -> None:
         """Registra a camada ou contêiner (recursivo) para gerenciamento de cache."""
@@ -765,13 +983,15 @@ class LayerCache(AbstractLayerCache):
             if isinstance(raw, AbstractLeafLayer):
                 if raw not in self._states:
                     return target
+                layer_bounds, _ = _resolve_layer_bounds_on_surface(raw, surface)
+                full_bake = _full_bake_fits(raw, layer_bounds, self._max_bake_bytes)
                 if effective_region is not None:
-                    layer_bounds, _ = _resolve_layer_bounds_on_surface(
-                        raw, surface
-                    )
                     if not effective_region.overlaps(layer_bounds):
                         return target
-                    if (layer_bounds & effective_region).size != layer_bounds.size:
+                    if (
+                        not full_bake
+                        and (layer_bounds & effective_region).size != layer_bounds.size
+                    ):
                         return target
                 status = self._states[raw]
                 with status._lock:
@@ -781,6 +1001,7 @@ class LayerCache(AbstractLayerCache):
                         surface=surface,
                         interp=interp,
                         clip_canvas=clip_canvas,
+                        full_bake=full_bake,
                     )
 
             if isinstance(raw, GroupLayer):
@@ -865,12 +1086,19 @@ class LayerCache(AbstractLayerCache):
                     effective_interp = (
                         interp if interp is not None else status.baked_interp
                     )
+                    layer_bounds, _ = _resolve_layer_bounds_on_surface(
+                        target, surface
+                    )
+                    full_bake = _full_bake_fits(
+                        target, layer_bounds, self._max_bake_bytes
+                    )
                     if (
                         _compute_render_key(
                             target,
                             surface,
                             interp=effective_interp,
                             clip_canvas=clip_canvas,
+                            full_bake=full_bake,
                         )
                         != status.baked_render_key
                     ):
