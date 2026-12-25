@@ -285,8 +285,29 @@ Quando a cena é orquestrada através do `Document(history=True)` ou instâncias
 
 ---
 
-## 12. `LayerCache` vs `TiledViewportRender`
+## 12. `LayerCache` vs `CacheRender` (`ContainerCache`) vs `TiledViewportRender`
 
-Os dois sistemas de cache do `anicrop` têm papéis complementares:
+Os três mecanismos de cache do `anicrop` têm papéis complementares:
 - **`LayerCache` (`anicrop.cache`):** cache **por camada** ideal para **edição com câmera parada** (arrastar/transformar 1 camada, pintar incrementalmente via *delta mode*, ajustar opacidade/efeitos mantendo as demais camadas em cache hit).
-- **`TiledViewportRender` (`anicrop.tile`):** cache **de cena por tiles** (`256×256` em LRU) ideal para **navegação com zoom (pan)** onde a câmera se move sobre o documento parado. Consulte [docs/viewport.md](viewport.md) para detalhes da API.
+- **`CacheRender` + `ContainerCache` (`anicrop.cache_render`):** wrapper de `BaseRenderer` (`ViewportRender` ou `CanvasRender`) que guarda o **buffer composto da cena/Canvas**, apoiado em um `LayerCache` interno ou externo:
+  - Em `render_canvas`, armazena o Canvas projetado na escala atual com origem `(0, 0)` (mantendo `clip_rel` do `LayerCache` constante durante o *pan*). Hits usam `np.copyto` / `blend_normal` (~`0,45 ms`).
+  - `render_scene`, `render_roi` e `render_patch` reutilizam o buffer composto e fatiamento direto quando a cena/superfície não mudou.
+  - Suporta `reproject=True` em `render_canvas`: aplica 1 único `warp_affine`/`warp_perspective` por matriz delta ($M_\Delta = T_{-\text{out}} \cdot M_{\text{view}} \cdot M_{\text{cache}}^{-1}$) usando **exatamente o `InterpMode` informado** sem sobrescrever o buffer original do cache (ideal para zoom fluido seguido de `settle()` com `reproject=False`).
+  - Respeita `max_bytes` (padrão `64 MB`, calculado por `format.channels * dtype.itemsize`) e faz fallback automático em efeitos dinâmicos (não-`Cacheable`), rotações/skews sem `reproject` ou cenas acima do limite.
+- **`TiledViewportRender` (`anicrop.tile`):** cache **de cena por tiles** (`256×256` em LRU) ideal para **pan em zoom alto / imagens gigantes (ex.: 4K)** onde o Canvas projetado inteiro ultrapassaria `max_bytes`. Consulte [docs/viewport.md](viewport.md) para detalhes da API.
+
+```python
+from anicrop import CacheRender, ContainerCache, LayerCache, ViewportRender
+from anicrop.enums import InterpMode
+
+cache_render = CacheRender(ViewportRender(), cache=ContainerCache())
+
+# Pan exato (~0,45 ms warm)
+cache_render.render_canvas(nodes, vp, interp=InterpMode.AREA)
+
+# Zoom interativo usando o interpolador informado sem re-renderizar camadas
+cache_render.render_canvas(nodes, vp, interp=InterpMode.LINEAR, reproject=True)
+
+# Settle final nítido (atualiza o ContainerCache)
+cache_render.render_canvas(nodes, vp, interp=InterpMode.LANCZOS, reproject=False)
+```
