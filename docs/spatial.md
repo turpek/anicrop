@@ -43,20 +43,45 @@ print(p.to_int("floor"))  # (10, 20)
 - **`@property start -> float`**: Posição inicial do intervalo (suporta coordenadas negativas).
 - **`@property length -> float`**: Comprimento do intervalo (deve ser $> 0$).
 - **`@property end -> float`**: Posição final (`start + length`).
-- **`to_int(mode: str = 'round') -> Span`**: Retorna uma nova instância de `Span` com `start` e `length` discretizados de forma independente (`'round'`, `'floor'`, `'ceil'`). Ideal para posicionar objetos/camadas preservando o tamanho sem *size drift*.
-- **`round_out() -> Span`**: Arredonda ambas as bordas para fora (`floor(start)` → `ceil(end)`, com tolerância `1e-9` contra ruído de ponto flutuante), retornando o menor intervalo inteiro que engloba 100% do intervalo contínuo. Ideal para *dirty rects*, ROIs de leitura (`warp_patch`) e recortes onde perder 1 px na borda causaria artefato.
+- **`to_int(mode: str = 'round') -> IntSpan`**: Retorna um `IntSpan` com `start` e `length` inteiros reais (`length >= 1`), discretizados de forma independente (`'round'`, `'floor'`, `'ceil'`). Ideal para posicionar objetos/camadas preservando o tamanho sem *size drift*.
+- **`round_out() -> IntSpan`**: Arredonda ambas as bordas para fora (`floor(start)` → `ceil(end)`, com tolerância `1e-9` contra ruído de ponto flutuante), retornando o menor `IntSpan` que engloba 100% do intervalo contínuo. Ideal para *dirty rects*, ROIs de leitura (`warp_patch`) e recortes onde perder 1 px na borda causaria artefato.
 - **`to_slice(mode: str = 'round') -> slice`**: Converte o intervalo contínuo em um `slice(start_idx, start_idx + len_idx)` nativo do Python, garantindo que o tamanho fatiado seja exatamente `max(1, round(length))` sem desvios de subpixel.
 - **Operadores**:
   - `span + offset` / `span - offset`: Deslocamento puro preservando rigorosamente o `length` original.
   - `span & other`: Interseção global entre intervalos.
   - `span | other`: União mínima envolvente entre intervalos.
 
+---
+
+### `IntSpan` (`anicrop.spatial.IntSpan`)
+
+Subclasse discreta de `Span` que armazena **`start: int`** e **`length: int` (`>= 1`)** reais (rejeita `float`, `bool` e `length <= 0`). É retornada automaticamente por `Span.to_int()`, `Span.round_out()`, `Region.to_int()` e `Region.round_out()` (também exportada em `anicrop`).
+
+- **Fechamento no inteiro:** operações entre `IntSpan` e `int` / `IntSpan` (`+`, `-`, `&`, `|`, `expand`, `shrink`, `replace`, `align` com fator inteiro) permanecem `IntSpan`.
+- **Promoção automática:** qualquer operação mista com `float` ou `Span` (`IntSpan + 0.5`, `IntSpan + Span`, `Span + IntSpan`, `IntSpan & Span`, etc.) promove simetricamente para `Span`.
+- **Igualdade:** exata entre `IntSpan`s (`int == int`); numérica com tolerância (`math.isclose`) quando comparada a `Span`.
+- **`to_int()` / `round_out()`:** retornam `self` (no-op em $O(1)$).
+- **`to_slice()`:** retorna `slice(start, start + length)` direto, sem re-arredondar.
+
+```python
+from anicrop import IntSpan, Span
+
+s = IntSpan(2, 10)          # start=2 (int), length=10 (int)
+assert type(s + 3) is IntSpan
+assert type(s + 0.5) is Span
+assert type(s + Span(1.0, 4.0)) is Span
+assert type(Span(1.0, 4.0) + s) is Span
+```
+
 
 ---
 
-## 3. `Region` (`anicrop.spatial.Region`)
+## 3. `Region` (`anicrop.spatial.Region[SpanT]`)
 
-`Region` é uma classe imutável (`@dataclass(frozen=True)`) que define uma área retangular 2D por meio dos seus intervalos horizontais (`x: Span`) e verticais (`y: Span`).
+`Region` é uma classe imutável (`@dataclass(frozen=True)`) genérica sobre o tipo de intervalo (`Span` ou `IntSpan`) que define uma área retangular 2D por meio dos seus intervalos horizontais (`x: SpanT`) e verticais (`y: SpanT`).
+
+- **Invariante de simetria (`__post_init__`):** ambos os eixos têm sempre o mesmo tipo — ou `Region[IntSpan]` (ambos `IntSpan`), ou `Region[Span]` (ambos `Span`). Se uma operação ou construtor misturar um eixo `IntSpan` com um eixo `Span` (ex.: `discrete + (0.5, 0)` ou `discrete.expand(left=1.5)`), o outro eixo é promovido automaticamente para `Span`.
+- **Acesso discreto sem `.to_int()` duplo:** em um `Region[IntSpan]` (obtido via `region.to_int()` ou `region.round_out()`), `size`, `top_left` e `bottom_right` já carregam `int` reais com `max(1, ...)` garantido em `size` — prefira `r = region.to_int(); w, h = r.size` em vez de `region.size.to_int()`.
 
 ---
 
@@ -154,11 +179,11 @@ print(p.to_int("floor"))  # (10, 20)
 - **Descrição**: Contrai as margens da região para dentro (garantindo dimensão mínima de 1e-4 e impedindo *drift* de coordenadas).
 - **Retorno**: Nova `Region` contraída.
 
-#### `to_int(mode: str = 'round') -> Region`
-- **Descrição**: Converte ambos os Spans X e Y em inteiros discretos (`start` e `length` independentes), retornando uma nova instância de `Region`. Ideal para ancorar camadas/buffers preservando suas dimensões.
+#### `to_int(mode: str = 'round') -> Region[IntSpan]`
+- **Descrição**: Converte ambos os Spans X e Y em `IntSpan` (`start` e `length` inteiros reais, com `max(1, ...)`), retornando uma `Region[IntSpan]`. Ideal para ancorar camadas/buffers e obter `size`/`top_left`/`bottom_right` já discretizados.
 
-#### `round_out() -> Region`
-- **Descrição**: Arredonda ambos os eixos X e Y para fora (`floor(start)` → `ceil(end)` com tolerância `1e-9`), retornando a menor `Region` inteira que engloba totalmente a região contínua. Ideal para *dirty rects*, ROIs de warp e janelas de cobertura de pixels.
+#### `round_out() -> Region[IntSpan]`
+- **Descrição**: Arredonda ambos os eixos X e Y para fora (`floor(start)` → `ceil(end)` com tolerância `1e-9`), retornando a menor `Region[IntSpan]` que engloba totalmente a região contínua. Ideal para *dirty rects*, ROIs de warp e janelas de cobertura de pixels.
 
 #### `to_slice(mode: str = 'round') -> tuple[slice, slice]`
 - **Descrição**: Converte a região 2D em uma tupla `(slice_y, slice_x)` para fatiamento matricial direto no NumPy (`array[region.to_slice()]`).
