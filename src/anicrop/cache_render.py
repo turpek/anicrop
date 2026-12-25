@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import reduce
+from operator import or_
 from typing import Any
 from weakref import ref
 
@@ -15,7 +18,12 @@ from anicrop.cache import LayerCache, is_cacheable_effect, snapshot_effect
 from anicrop.color import opaque_alpha_for_dtype
 from anicrop.container import BaseLayer, Container, GroupLayer, freeze_geometry
 from anicrop.enums import ImageFormat, InterpMode
-from anicrop.frame import BaseFrame, SurfaceProtocol, clip_region
+from anicrop.frame import (
+    BaseFrame,
+    SurfaceProtocol,
+    calculate_effective_region,
+    clip_region,
+)
 from anicrop.image import Image
 from anicrop.interfaces.cache import AbstractLayerCache
 from anicrop.interfaces.layer import AbstractLeafLayer
@@ -45,6 +53,7 @@ class _CacheEntry:
     key: tuple[Any, ...]
     scene_key: tuple[Any, ...] = ()
     view_matrix: np.ndarray | None = None
+    origin: tuple[int, int] = (0, 0)
     surface: SurfaceProtocol | None = None
 
 
@@ -61,26 +70,43 @@ def _is_axis_aligned_scale_translation(matrix: np.ndarray) -> bool:
     )
 
 
-def _make_canvas_viewport(
+def _make_projected_viewport(
     viewport: Viewport,
-    canvas_w: int,
-    canvas_h: int,
+    u0: float,
+    v0: float,
+    width: int,
+    height: int,
     s_x: float,
     s_y: float,
 ) -> Viewport:
-    """Build a virtual Viewport covering the full projected Canvas at origin (0, 0)."""
+    """Build a virtual Viewport covering (u0, v0, width, height) at scale (s_x, s_y)."""
     cw, ch = viewport.canvas_size
     vp = Viewport(
-        (canvas_w, canvas_h),
+        (width, height),
         fit_scale=1.0,
         canvas=viewport._canvas,
         bg_color=(0, 0, 0, 0),
     )
     vp.scale = (s_x, s_y)
-    rx = (canvas_w * 0.5) / s_x - cw * 0.5
-    ry = (canvas_h * 0.5) / s_y - ch * 0.5
-    vp.region = Region.from_rect(rx, ry, canvas_w, canvas_h)
+    rx = (u0 + width * 0.5) / s_x - cw * 0.5
+    ry = (v0 + height * 0.5) / s_y - ch * 0.5
+    vp.region = Region.from_rect(rx, ry, width, height)
     return vp
+
+
+def _scene_world_bounds(
+    nodes: Sequence[BaseLayer] | Container,
+) -> Region | None:
+    """Return the union of effective Canvas-space regions for all renderable nodes."""
+    regions = [
+        roi
+        for node in nodes
+        if node.is_renderable
+        and (roi := calculate_effective_region(node)) is not None
+    ]
+    if not regions:
+        return None
+    return reduce(or_, regions)
 
 
 def _estimate_bytes(
@@ -100,6 +126,7 @@ def _make_entry(
     *,
     scene_key: tuple[Any, ...] = (),
     view_matrix: np.ndarray | None = None,
+    origin: tuple[int, int] = (0, 0),
 ) -> _CacheEntry:
     """Wrap a rendered image with precomputed empty/opaque flags."""
     arr = image[...]
@@ -122,6 +149,7 @@ def _make_entry(
         key=key,
         scene_key=scene_key,
         view_matrix=view_matrix.copy() if view_matrix is not None else None,
+        origin=origin,
         surface=surface,
     )
 
@@ -325,6 +353,7 @@ class ContainerCache:
         *,
         scene_key: tuple[Any, ...] = (),
         view_matrix: np.ndarray | None = None,
+        origin: tuple[int, int] = (0, 0),
     ) -> _CacheEntry:
         """Store a newly composed image, closing any previously held buffer."""
         entry = _make_entry(
@@ -333,6 +362,7 @@ class ContainerCache:
             surface=surface,
             scene_key=scene_key,
             view_matrix=view_matrix,
+            origin=origin,
         )
         with self._lock:
             if self._entry is not None and self._entry.image is not image:
@@ -454,36 +484,40 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
             )
         return output, output_region
 
-    def _blit_canvas_entry(
+    def _blit_projected_entry(
         self,
         entry: _CacheEntry,
         viewport: Viewport,
         output: Image,
         output_region: Region,
         *,
+        clip_canvas: bool,
         clear: bool,
     ) -> Image:
         m_view = viewport.view_matrix
-        ox_int = int(round(float(m_view[0, 2])))
-        oy_int = int(round(float(m_view[1, 2])))
+        origin_x = int(round(float(m_view[0, 2]) + entry.origin[0]))
+        origin_y = int(round(float(m_view[1, 2]) + entry.origin[1]))
 
         output_grid = output_region.to_int()
-        canvas_clip = clip_region(viewport.canvas_screen_region, output_region)
-        if canvas_clip is None:
-            if clear:
-                output.fill(viewport.bg_color)
-            return output
+        if clip_canvas:
+            target_clip = clip_region(viewport.canvas_screen_region, output_region)
+            if target_clip is None:
+                if clear:
+                    output.fill(viewport.bg_color)
+                return output
+            target_grid = target_clip.to_int()
+        else:
+            target_grid = output_grid
 
         cached_screen = Region.from_rect(
-            ox_int, oy_int, entry.image.width, entry.image.height
+            origin_x, origin_y, entry.image.width, entry.image.height
         )
-        canvas_grid = canvas_clip.to_int()
-        if not cached_screen.overlaps(canvas_grid):
+        if not cached_screen.overlaps(target_grid):
             if clear:
                 output.fill(viewport.bg_color)
             return output
 
-        vis = cached_screen & canvas_grid
+        vis = cached_screen & target_grid
         src_local = cached_screen.overlap_with(vis)
         dst_local = output_grid.overlap_with(vis)
         covers_output = (
@@ -506,7 +540,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         )
         return output
 
-    def _reproject_canvas_entry(
+    def _reproject_projected_entry(
         self,
         entry: _CacheEntry,
         viewport: Viewport,
@@ -516,7 +550,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         *,
         clear: bool,
     ) -> Image:
-        """Reproject cached Canvas buffer into output using M_delta and interp."""
+        """Reproject cached projected buffer into output using M_delta and interp."""
         if clear:
             output.fill(viewport.bg_color)
         if entry.empty or entry.view_matrix is None:
@@ -547,36 +581,66 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         blend_normal(output, harmonize_rendered_image(warped, output))
         return output
 
-    def render_canvas(
+    def _render_projected_viewport(
         self,
         container: Sequence[BaseLayer] | Container,
         viewport: Viewport,
-        view_region: Region | None = None,
-        format: ImageFormat = ImageFormat.RGBA,
-        interp: InterpMode = InterpMode.LANCZOS,
-        cache: AbstractLayerCache | None = None,
+        view_region: Region | None,
+        format: ImageFormat,
+        interp: InterpMode,
+        cache: AbstractLayerCache | None,
         *,
-        dst: Image | None = None,
-        clear: bool = True,
-        reproject: bool = False,
+        clip_canvas: bool,
+        dst: Image | None,
+        clear: bool,
+        reproject: bool,
     ) -> Image | None:
-        """Render the scene clipped to Canvas bounds using ContainerCache (optional delta reprojection)."""
-        if not isinstance(self._renderer, ViewportRender):
-            raise TypeError(
-                "render_canvas requires CacheRender wrapping a ViewportRender."
-            )
-
+        assert isinstance(self._renderer, ViewportRender)
+        mode_tag = "canvas" if clip_canvas else "scene"
         active_lc = self._active_layer_cache(cache)
         m_view = viewport.view_matrix
         cache_format = format.with_alpha
         dtype = np.dtype(viewport.dtype)
         nodes = _normalize_nodes(container)
 
+        def _fallback() -> Image | None:
+            if clip_canvas:
+                return self._renderer.render_canvas(
+                    container,
+                    viewport,
+                    view_region=view_region,
+                    format=format,
+                    interp=interp,
+                    cache=active_lc,
+                    dst=dst,
+                    clear=clear,
+                )
+            if view_region is not None:
+                return self._renderer.render_patch(
+                    container,
+                    viewport,
+                    view_region,
+                    format=format,
+                    interp=interp,
+                    cache=active_lc,
+                    dst=dst,
+                    clear=clear,
+                )
+            return self._renderer.render_scene(
+                container,
+                viewport,
+                format=format,
+                interp=interp,
+                cache=active_lc,
+                dst=dst,
+                clear=clear,
+            )
+
         with freeze_geometry(nodes):
             if reproject:
                 scene_sig, leaves = _build_scene_signature(nodes)
                 if scene_sig is not None:
-                    scene_key = (cache_format, dtype.name, scene_sig)
+                    scene_key = (mode_tag, cache_format, dtype.name, scene_sig)
                     cached_entry = self._cache.get_reprojectable(
                         scene_key, leaves, layer_cache=active_lc
                     )
@@ -596,14 +660,15 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
                             and cached_entry.key[5] == interp
                         )
                         if same_scale:
-                            return self._blit_canvas_entry(
+                            return self._blit_projected_entry(
                                 cached_entry,
                                 viewport,
                                 output,
                                 output_region,
+                                clip_canvas=clip_canvas,
                                 clear=clear,
                             )
-                        return self._reproject_canvas_entry(
+                        return self._reproject_projected_entry(
                             cached_entry,
                             viewport,
                             output,
@@ -613,54 +678,48 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
                         )
 
             if not _is_axis_aligned_scale_translation(m_view):
-                return self._renderer.render_canvas(
-                    container,
-                    viewport,
-                    view_region=view_region,
-                    format=format,
-                    interp=interp,
-                    cache=active_lc,
-                    dst=dst,
-                    clear=clear,
-                )
+                return _fallback()
 
             s_x = float(m_view[0, 0])
             s_y = float(m_view[1, 1])
-            cw, ch = viewport.canvas_size
-            proj_w = max(1, int(round(cw * s_x)))
-            proj_h = max(1, int(round(ch * s_y)))
+
+            if clip_canvas:
+                cw, ch = viewport.canvas_size
+                u0, v0 = 0, 0
+                proj_w = max(1, int(round(cw * s_x)))
+                proj_h = max(1, int(round(ch * s_y)))
+            else:
+                world_bounds = _scene_world_bounds(nodes)
+                if world_bounds is None:
+                    prepared = self._prepare_output(
+                        viewport, view_region, format, dst
+                    )
+                    if prepared is None:
+                        return None
+                    output, _ = prepared
+                    if clear:
+                        output.fill(viewport.bg_color)
+                    return output
+                u0 = math.floor(float(world_bounds.x.start) * s_x)
+                v0 = math.floor(float(world_bounds.y.start) * s_y)
+                u1 = math.ceil(float(world_bounds.x.end) * s_x)
+                v1 = math.ceil(float(world_bounds.y.end) * s_y)
+                proj_w = max(1, u1 - u0)
+                proj_h = max(1, v1 - v0)
 
             if (
                 _estimate_bytes(proj_w, proj_h, cache_format, dtype)
                 > self._cache.max_bytes
             ):
-                return self._renderer.render_canvas(
-                    container,
-                    viewport,
-                    view_region=view_region,
-                    format=format,
-                    interp=interp,
-                    cache=active_lc,
-                    dst=dst,
-                    clear=clear,
-                )
+                return _fallback()
 
             scene_sig, leaves = _build_scene_signature(nodes)
             if scene_sig is None:
-                return self._renderer.render_canvas(
-                    container,
-                    viewport,
-                    view_region=view_region,
-                    format=format,
-                    interp=interp,
-                    cache=active_lc,
-                    dst=dst,
-                    clear=clear,
-                )
+                return _fallback()
 
-            scene_key = (cache_format, dtype.name, scene_sig)
+            scene_key = (mode_tag, cache_format, dtype.name, scene_sig)
             key = (
-                "canvas",
+                mode_tag,
                 round(s_x, _SCALE_PRECISION),
                 round(s_y, _SCALE_PRECISION),
                 proj_w,
@@ -669,6 +728,8 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
                 cache_format,
                 dtype.name,
                 scene_sig,
+                u0,
+                v0,
             )
             entry = self._cache.get(
                 key,
@@ -678,33 +739,80 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
             )
             if entry is None:
                 self._register_leaves(leaves, active_lc)
-                virtual_vp = _make_canvas_viewport(
-                    viewport, proj_w, proj_h, s_x, s_y
+                virtual_vp = _make_projected_viewport(
+                    viewport, u0, v0, proj_w, proj_h, s_x, s_y
                 )
-                composed = self._renderer.render_canvas(
-                    nodes,
-                    virtual_vp,
-                    format=cache_format,
-                    interp=interp,
-                    cache=active_lc,
-                    clear=True,
-                )
-                assert composed is not None
+                if clip_canvas:
+                    composed = self._renderer.render_canvas(
+                        nodes,
+                        virtual_vp,
+                        format=cache_format,
+                        interp=interp,
+                        cache=active_lc,
+                        clear=True,
+                    )
+                    assert composed is not None
+                else:
+                    composed = self._renderer.render_scene(
+                        nodes,
+                        virtual_vp,
+                        format=cache_format,
+                        interp=interp,
+                        cache=active_lc,
+                        clear=True,
+                    )
                 entry = self._cache.store(
                     key,
                     composed,
                     surface=virtual_vp,
                     scene_key=scene_key,
                     view_matrix=virtual_vp.view_matrix,
+                    origin=(u0, v0),
                 )
 
             prepared = self._prepare_output(viewport, view_region, format, dst)
             if prepared is None:
                 return None
             output, output_region = prepared
-            return self._blit_canvas_entry(
-                entry, viewport, output, output_region, clear=clear
+            return self._blit_projected_entry(
+                entry,
+                viewport,
+                output,
+                output_region,
+                clip_canvas=clip_canvas,
+                clear=clear,
             )
+
+    def render_canvas(
+        self,
+        container: Sequence[BaseLayer] | Container,
+        viewport: Viewport,
+        view_region: Region | None = None,
+        format: ImageFormat = ImageFormat.RGBA,
+        interp: InterpMode = InterpMode.LANCZOS,
+        cache: AbstractLayerCache | None = None,
+        *,
+        dst: Image | None = None,
+        clear: bool = True,
+        reproject: bool = False,
+    ) -> Image | None:
+        """Render the scene clipped to Canvas bounds using ContainerCache (optional delta reprojection)."""
+        if not isinstance(self._renderer, ViewportRender):
+            raise TypeError(
+                "render_canvas requires CacheRender wrapping a ViewportRender."
+            )
+        return self._render_projected_viewport(
+            container,
+            viewport,
+            view_region,
+            format,
+            interp,
+            cache,
+            clip_canvas=True,
+            dst=dst,
+            clear=clear,
+            reproject=reproject,
+        )
 
     def _resolve_scene_entry(
         self,
@@ -778,7 +886,23 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         *,
         dst: Image | None = None,
         clear: bool = True,
+        reproject: bool = False,
     ) -> Image:
+        if isinstance(self._renderer, ViewportRender) and isinstance(surface, Viewport):
+            result = self._render_projected_viewport(
+                container,
+                surface,
+                None,
+                format,
+                interp,
+                cache,
+                clip_canvas=False,
+                dst=dst,
+                clear=clear,
+                reproject=reproject,
+            )
+            assert result is not None
+            return result
         active_lc = self._active_layer_cache(cache)
         nodes = _normalize_nodes(container)
         with freeze_geometry(nodes):
@@ -819,7 +943,23 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         *,
         dst: Image | None = None,
         clear: bool = True,
+        reproject: bool = False,
     ) -> Image:
+        if isinstance(self._renderer, ViewportRender) and isinstance(surface, Viewport):
+            result = self._render_projected_viewport(
+                container,
+                surface,
+                roi,
+                format,
+                interp,
+                cache,
+                clip_canvas=False,
+                dst=dst,
+                clear=clear,
+                reproject=reproject,
+            )
+            assert result is not None
+            return result
         active_lc = self._active_layer_cache(cache)
         nodes = _normalize_nodes(container)
         with freeze_geometry(nodes):
@@ -866,6 +1006,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         *,
         dst: Image | None = None,
         clear: bool = True,
+        reproject: bool = False,
     ) -> Image | None:
         roi = clip_region(view_region, self._surface_region(surface))
         if roi is None:
@@ -879,6 +1020,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
             cache=cache,
             dst=dst,
             clear=clear,
+            reproject=reproject,
         )
 
     def close(self) -> None:

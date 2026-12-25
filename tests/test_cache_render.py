@@ -355,3 +355,81 @@ def test_cache_render_reproject_invalidates_when_layer_changes():
     assert out is not None
     assert cached.cache.misses == 2
     cached.close()
+
+
+def test_cache_render_scene_viewport_pans_and_preserves_overflow():
+    """Keep overflowing pixels and hit cache during Viewport render_scene panning."""
+    canvas = Canvas.from_size(100, 100)
+    vp = Viewport((200, 200), canvas=canvas, bg_color=(40, 40, 40, 255))
+    vp.layout.pin((50, 50))
+    layer = Layer(make_img(100, 100, (255, 0, 0, 255)))
+    layer.transform.translate(50, 0)
+
+    raw = ViewportRender()
+    cached = CacheRender(raw)
+
+    first = cached.render_scene([layer], vp, interp=InterpMode.NEAREST)
+    assert cached.cache.misses == 1
+    np.testing.assert_array_equal(first[100, 165], [255, 0, 0, 255])
+
+    vp.region = Region.from_rect(-20, 10, 200, 200)
+    panned = cached.render_scene([layer], vp, interp=InterpMode.NEAREST)
+    ref = raw.render_scene([layer], vp, interp=InterpMode.NEAREST)
+    assert cached.cache.misses == 1
+    assert cached.cache.hits == 1
+    np.testing.assert_array_equal(panned[...], ref[...])
+    cached.close()
+
+
+def test_cache_render_scene_viewport_reprojects_and_isolates_from_canvas():
+    """Reproject unclipped render_scene output without reusing Canvas-clipped cache."""
+    canvas = Canvas.from_size(100, 100)
+    vp = Viewport((200, 200), canvas=canvas, bg_color=(40, 40, 40, 255))
+    vp.layout.pin((50, 50))
+    layer = Layer(make_img(100, 100, (255, 0, 0, 255)))
+    layer.transform.translate(50, 0)
+
+    cached = CacheRender(ViewportRender())
+    canvas_out = cached.render_canvas([layer], vp, interp=InterpMode.NEAREST)
+    assert canvas_out is not None
+    np.testing.assert_array_equal(canvas_out[100, 165], [40, 40, 40, 255])
+
+    scene_out = cached.render_scene(
+        [layer], vp, interp=InterpMode.NEAREST, reproject=True
+    )
+    assert cached.cache.misses == 2
+    np.testing.assert_array_equal(scene_out[100, 165], [255, 0, 0, 255])
+
+    vp.zoom = 1.5
+    reprojected = cached.render_scene(
+        [layer], vp, interp=InterpMode.LINEAR, reproject=True
+    )
+    assert cached.cache.misses == 2
+    assert cached.cache.hits == 1
+    assert reprojected.size == (200, 200)
+    cached.close()
+
+
+def test_cache_render_viewport_patch_and_roi_reuse_scene_cache():
+    """Reuse pan-invariant Viewport scene cache across render_patch and render_roi calls."""
+    canvas = Canvas.from_size(120, 90)
+    vp = Viewport((120, 90), canvas=canvas, bg_color=(20, 20, 20, 255))
+    layer = make_split_layer(120, 90)
+
+    raw = ViewportRender()
+    cached = CacheRender(raw)
+
+    cached.render_scene([layer], vp, interp=InterpMode.NEAREST)
+    vp.region = Region.from_rect(-15, 0, 120, 90)
+    patch = cached.render_patch(
+        [layer], vp, Region.from_rect(20, 10, 80, 50), interp=InterpMode.NEAREST
+    )
+    ref = raw.render_patch(
+        [layer], vp, Region.from_rect(20, 10, 80, 50), interp=InterpMode.NEAREST
+    )
+    assert patch is not None
+    assert ref is not None
+    assert cached.cache.misses == 1
+    assert cached.cache.hits == 1
+    np.testing.assert_array_equal(patch[...], ref[...])
+    cached.close()
