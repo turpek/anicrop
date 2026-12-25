@@ -20,7 +20,6 @@ O sistema atinge até **$10.5\times$ de aceleração** (elevando taxas de ~12 FP
                   │   - register(layer) / unregister(layer) / clear/close  │
                   │   - wrap(target, effective_region, surface)            │
                   │   - is_dirty(layer, surface) / set_baked(layer, image) │
-                  │   - max_bake_bytes: int (padrao 64 MB, full-bake)      │
                   └───────────────────────────┬────────────────────────────┘
                                               │
                          Cria views efêmeras na entrada do render
@@ -29,7 +28,7 @@ O sistema atinge até **$10.5\times$ de aceleração** (elevando taxas de ~12 FP
                   ┌────────────────────────────────────────────────────────┐
                   │          CachedLayerView / CachedGroupView             │
                   │   - Zero monkeypatch na Layer original (thread-safe!)  │
-                  │   - Full-layer bake + slice quando <= max_bake_bytes   │
+                  │   - Filtra camadas 100% contidas na effective_region   │
                   │   - Valida RenderKey (zoom, moldura, fmt, dtype, pad)  │
                   │   - Expõe apenas edits pendentes sobre o baked_warp    │
                   └───────────────────────────┬────────────────────────────┘
@@ -41,7 +40,6 @@ O sistema atinge até **$10.5\times$ de aceleração** (elevando taxas de ~12 FP
                   │                    LayerFrameState                     │
                   │   - baked_warp: Image | None (warp afim 2x2)           │
                   │   - baked_effects: Image | None (filtros estáticos)    │
-                  │   - baked_bounds / baked_origin_bias / baked_is_full   │
                   │   - matrix_2x2_bytes: bytes | None (memcmp O(1))       │
                   │   - baked_render_key: RenderKey | None                 │
                   │   - baked_effects_snapshot / baked_edits_snapshot      │
@@ -75,12 +73,10 @@ Além da comparação `memcmp` de `matrix[:2, :2].tobytes()` (~15–105 ns), o c
 - Dimensões da moldura lógica (`layer.global_region.size`, `layer.control._offset` — cobrindo `layer.layout.resize_bounds` / `fit`);
 - Formato e profundidade de bits (`layer.format`, `dtype` do primeiro edit visível);
 - Padding agregado de efeitos (`layer._effects.get_padding()`);
-- Escala de câmera da `Viewport` (`zoom` / `fit_scale`) e modo de interpolação (`InterpMode`): trocar entre modos (ex.: `LINEAR`/`NEAREST` em interação → `LANCZOS` no frame final) invalida automaticamente `baked_warp` / `baked_effects`.
-- **Full-layer bake (`max_bake_bytes`, padrão `64 * 1024 * 1024`):** quando o buffer completo da camada (expandido por padding) cabe no orçamento de bytes reais (`width * height * format.channels * dtype.itemsize`, sem fixar `dtype`), **`clip_rel` e `clip_canvas` ficam fora da `RenderKey`**. O cache assa a camada inteira uma única vez via `_FullBakeFrame` e apenas fatia (`view`) a interseção com `dst_region` a cada frame. Acima de `max_bake_bytes`, o cache mantém automaticamente o fallback recortado com `clip_rel`.
+- Escala de câmera da `Viewport` (`zoom` / `fit_scale`), tamanho de recorte contra a borda da superfície (ou `viewport.canvas_screen_region` quando `clip_canvas=True`) e máscara ativa;
+- Modo de interpolação (`InterpMode`): trocar entre modos (ex.: `LINEAR`/`NEAREST` em interação → `LANCZOS` no frame final) invalida automaticamente `baked_warp` / `baked_effects`.
 
-Assim, translações puras da camada ou *pan* na `Viewport` — **mesmo cruzando bordas da viewport/Canvas ou alternando entre `render_canvas` e `render_scene`** — reaproveitam o `baked_warp` em $O(1)$, enquanto mudanças de zoom, formato, dtype, interpolação, moldura ou efeitos invalidam e fecham o buffer anterior deterministicamente.
-
-> **Efeito colateral positivo:** em modo full-bake, efeitos com padding (ex.: `BlurFilter`) são executados sobre os limites completos da camada antes do slice de tela, evitando cortes artificiais nas bordas da viewport. Durante *pan* fracionário, `baked_origin_bias` (`round(start) - floor(start)`) preserva o alinhamento inteiro sem erros de 1 px.
+Assim, translações puras da camada ou *pan* na `Viewport` (mantendo a camada sem recorte variável) reaproveitam o `baked_warp` em $O(1)$, enquanto mudanças de zoom, formato, dtype, interpolação, moldura, `clip_canvas` ou bordas da superfície invalidam e fecham o buffer anterior deterministicamente.
 
 ---
 
@@ -179,24 +175,23 @@ Para garantir gerenciamento atômico e rastreabilidade total de modificações:
 Ao renderizar recortes parciais através de `render_patch(..., view_region=...)`, o renderizador calcula `roi = clip_region(view_region, self._surface_region(surface))`, delega para a primitiva `render_roi(..., roi)` e repassa `roi` como `effective_region` para `cache.wrap(container, roi, surface=surface, interp=interp, clip_canvas=clip_canvas)`.
 
 ### Regra de Preservação de Integridade:
-O comportamento depende de a camada caber no orçamento `max_bake_bytes` (calculado com `format.channels * dtype.itemsize`):
+Uma camada só é envolvida em `CachedLayerView` se a interseção com a região efetiva **não alterar o seu tamanho geométrico expandido** no espaço de coordenadas da superfície ativa (espaço de tela para `Viewport`, espaço de Canvas para `Canvas`):
 
 ```python
-layer_bounds, _ = _resolve_layer_bounds_on_surface(raw, surface)
-full_bake = _full_bake_fits(raw, layer_bounds, self._max_bake_bytes)
 if effective_region is not None:
+    layer_bounds, _ = _resolve_layer_bounds_on_surface(raw, surface)
     if not effective_region.overlaps(layer_bounds):
         return target
-    if not full_bake and (layer_bounds & effective_region).size != layer_bounds.size:
-        # Acima do orçamento de bytes e parcialmente cortada:
-        # retorna a camada original sem cache para evitar alocações excessivas.
+    if (layer_bounds & effective_region).size != layer_bounds.size:
+        # A camada está parcialmente cortada pela borda do patch.
+        # Retorna a camada original sem cache!
         return target
 ```
 
 ### Garantias do Mecanismo:
-1. **Dentro de `max_bake_bytes` (full-layer bake):** camadas inteiras ou parcialmente cortadas pelo patch/borda são envolvidas em `CachedLayerView` (protocolo `FullBakeCachedLayer`). Em *hit* limpo (sem novos edits nem efeitos dinâmicos), `render_full_bake` retorna diretamente `source_img.view(src_slice)` sem passar por `render_edit` nem `CacheEffect`.
-2. **Acima de `max_bake_bytes` (fallback recortado):** camadas parcialmente cortadas renderizam sob demanda pelo pipeline nativo sem cache, preservando o limite de memória em zooms extremos.
-3. **Imunidade contra Corrupção:** uma renderização parcial em patch nunca sobrescreve nem contamina o `baked_warp` gerado para a cena completa.
+1. **Camadas 100% Contidas no Patch:** Têm o cache ativado normalmente e reaproveitam o `baked_warp`.
+2. **Camadas Parcialmente Cortadas:** Renderizam sob demanda através do pipeline nativo sem cache.
+3. **Imunidade contra Corrupção:** Uma renderização parcial em patch nunca sobrescreve nem contamina o `baked_warp` de alta resolução gerado para a cena completa.
 
 ---
 
