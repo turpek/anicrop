@@ -1414,10 +1414,9 @@ def test_concurrent_multi_thread_render_with_separate_caches_matches_reference()
     shared_viewport_renderer = ViewportRender()
     ref_canvas = shared_canvas_renderer.render_scene(stack, canvas)
 
-    vp_gt = Viewport((240, 240), canvas=canvas)
-    vp_gt.zoom = 1.5
-    vp_gt.layout.pin((60, 60))
-    ref_viewport = shared_viewport_renderer.render_scene(stack, vp_gt)[60:180, 60:180]
+    vp_ref = Viewport((120, 120), canvas=canvas)
+    vp_ref.zoom = 1.5
+    ref_viewport = shared_viewport_renderer.render_scene(stack, vp_ref)
 
     def render_canvas_worker() -> np.ndarray:
         cache = LayerCache()
