@@ -110,4 +110,8 @@ class AbstractContainer(ABC):
 class AbstractGroupLayer(AbstractBaseLayer, AbstractContainer):
     """Classe base abstrata para grupos de camadas (combina container e camada espacial)."""
 
-    pass
+    @property
+    @abstractmethod
+    def frame_matrix(self) -> np.ndarray:
+        """Matriz de transformação da moldura do grupo."""
+        pass

@@ -349,24 +349,24 @@ class TiledViewportRender:
                 )
             return output, output_region
 
-        output_region = clip_region(view_region, surf_region)
-        if output_region is None:
+        clipped = clip_region(view_region, surf_region)
+        if clipped is None:
             return None
 
         if dst is not None:
             output = self._renderer._resolve_patch_target(
-                dst, surf_region, output_region
+                dst, surf_region, clipped
             )
             if clear:
                 output.fill(viewport.bg_color)
         else:
             output = Image.new(
-                output_region.to_int().size,
+                clipped.to_int().size,
                 format,
                 color=viewport.bg_color,
                 dtype=viewport.dtype,
             )
-        return output, output_region
+        return output, clipped
 
     def render_canvas(
         self,

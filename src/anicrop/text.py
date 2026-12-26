@@ -601,12 +601,12 @@ class PyvipsTextRenderer(AbstractTextRenderer):
             size = (float(out_w), float(out_h))
         else:
             vips_img = self._build_vips_text(edit_text, max_width=max_width, scale=1.0)
-            out_w = (
+            text_w = (
                 float(max(1, int(round(max_width))))
                 if max_width is not None and max_width > 0
                 else float(max(1, vips_img.width))
             )
-            size = (out_w, float(max(1, vips_img.height)))
+            size = (text_w, float(max(1, vips_img.height)))
 
         with self._lock:
             self._measure_cache[key] = size

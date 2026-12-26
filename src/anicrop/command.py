@@ -396,7 +396,7 @@ def _restore_transform(item: Any, saved: Any) -> None:
     if saved is None:
         return
     current = getattr(item, "_transform", None)
-    if type(current) is type(saved):
+    if current is not None and type(current) is type(saved):
         current.copy_from(saved)
     else:
         item._transform = saved.copy()

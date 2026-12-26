@@ -468,21 +468,21 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
                 )
             return output, output_region
 
-        output_region = clip_region(view_region, surf_region)
-        if output_region is None:
+        clipped = clip_region(view_region, surf_region)
+        if clipped is None:
             return None
         if dst is not None:
             output = self._renderer._resolve_patch_target(
-                dst, surf_region, output_region
+                dst, surf_region, clipped
             )
         else:
             output = Image.new(
-                output_region.to_int().size,
+                clipped.to_int().size,
                 format,
                 color=surface.bg_color,
                 dtype=surface.dtype,
             )
-        return output, output_region
+        return output, clipped
 
     def _blit_projected_entry(
         self,
@@ -596,6 +596,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
         reproject: bool,
     ) -> Image | None:
         assert isinstance(self._renderer, ViewportRender)
+        vp_renderer = self._renderer
         mode_tag = "canvas" if clip_canvas else "scene"
         active_lc = self._active_layer_cache(cache)
         m_view = viewport.view_matrix
@@ -605,7 +606,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
 
         def _fallback() -> Image | None:
             if clip_canvas:
-                return self._renderer.render_canvas(
+                return vp_renderer.render_canvas(
                     container,
                     viewport,
                     view_region=view_region,
@@ -616,7 +617,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
                     clear=clear,
                 )
             if view_region is not None:
-                return self._renderer.render_patch(
+                return vp_renderer.render_patch(
                     container,
                     viewport,
                     view_region,
@@ -626,7 +627,7 @@ class CacheRender[FrameT: BaseFrame](BaseRenderer[FrameT]):
                     dst=dst,
                     clear=clear,
                 )
-            return self._renderer.render_scene(
+            return vp_renderer.render_scene(
                 container,
                 viewport,
                 format=format,

@@ -707,7 +707,9 @@ class EditShape:
         return Image(arr, format)
 
 
-def _resolve_axis_slice(idx: int | slice, dim: int) -> tuple[int, int, int, bool]:
+def _resolve_axis_slice(
+    idx: int | np.integer | slice, dim: int
+) -> tuple[int, int, int, bool]:
     """Resolve um índice ou slice 1D retornando (low, high, step, is_scalar)."""
     if isinstance(idx, (int, np.integer)):
         pos = int(idx)

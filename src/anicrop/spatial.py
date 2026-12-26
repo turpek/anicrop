@@ -8,6 +8,7 @@ from operator import add, sub
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Generic,
     NamedTuple,
     Optional,
@@ -427,7 +428,7 @@ class IntSpan(Span):
         else:
             self._setup(first, second)
 
-    def _setup(self, start: int, length: int) -> None:
+    def _setup(self, start: float, length: float) -> None:
         if not _is_strict_int(start):
             raise TypeError(f"IntSpan start must be an int, got {type(start).__name__}")
         if not _is_strict_int(length):
@@ -436,8 +437,8 @@ class IntSpan(Span):
             )
         if length <= 0:
             raise ValueError(f"length must be greater than 0 (length={length})")
-        self._start = start
-        self._length = length
+        self._start = int(start)
+        self._length = int(length)
 
     def _result(self, start: int | float, length: int | float, *inputs: object) -> Span:
         if all(_is_strict_int(v) or isinstance(v, IntSpan) for v in inputs):
@@ -569,28 +570,50 @@ class Region(Generic[SpanT]):
     def area(self) -> float:
         return self.x.length * self.y.length
 
-    @property
-    def width(self) -> float:
-        return self.x.length
+    if TYPE_CHECKING:
+        class _DimProp:
+            @overload
+            def __get__(self, inst: Region[IntSpan], owner: Any) -> int: ...
+            @overload
+            def __get__(self, inst: Region[SpanT], owner: Any) -> float: ...
+            def __get__(self, inst: Any, owner: Any) -> Any: ...
 
-    @property
-    def height(self) -> float:
-        return self.y.length
+        class _CoordProp:
+            @overload
+            def __get__(self, inst: Region[IntSpan], owner: Any) -> tuple[int, int]: ...
+            @overload
+            def __get__(self, inst: Region[SpanT], owner: Any) -> Point: ...
+            def __get__(self, inst: Any, owner: Any) -> Any: ...
 
-    @property
-    def size(self) -> Point:
-        """Returns the dimensions of the region as a tuple-compatible Point(width, height)."""
-        return Point(self.width, self.height)
+        width: ClassVar[_DimProp]
+        height: ClassVar[_DimProp]
+        size: ClassVar[_CoordProp]
+        top_left: ClassVar[_CoordProp]
+        bottom_right: ClassVar[_CoordProp]
 
-    @property
-    def top_left(self) -> Point:
-        """Returns the top-left coordinates as a tuple-compatible Point(x, y)."""
-        return Point(self.x.start, self.y.start)
+    else:
+        @property
+        def width(self) -> float:
+            return self.x.length
 
-    @property
-    def bottom_right(self) -> Point:
-        """Returns the bottom-right coordinates as a tuple-compatible Point(x, y)."""
-        return Point(self.x.end, self.y.end)
+        @property
+        def height(self) -> float:
+            return self.y.length
+
+        @property
+        def size(self) -> Point:
+            """Returns the dimensions of the region as a tuple-compatible Point(width, height)."""
+            return Point(self.width, self.height)
+
+        @property
+        def top_left(self) -> Point:
+            """Returns the top-left coordinates as a tuple-compatible Point(x, y)."""
+            return Point(self.x.start, self.y.start)
+
+        @property
+        def bottom_right(self) -> Point:
+            """Returns the bottom-right coordinates as a tuple-compatible Point(x, y)."""
+            return Point(self.x.end, self.y.end)
 
     def expand(
         self,
