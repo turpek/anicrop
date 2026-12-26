@@ -12,7 +12,7 @@ from anicrop.history import ChainPolicy, Track
 from anicrop.spatial import Point, Region
 
 if TYPE_CHECKING:
-    from anicrop.container import BaseLayer
+    from anicrop.interfaces.layer import AbstractBaseLayer
     from anicrop.layer import EditLayer, Layer
     from anicrop.type import TransformState
 
@@ -297,7 +297,7 @@ def mat_pivot(transform: TransformState, size: Size2D) -> np.ndarray:
     )
 
 
-def mat_global(layer: BaseLayer) -> np.ndarray:
+def mat_global(layer: AbstractBaseLayer) -> np.ndarray:
     return layer.matrix
 
 
