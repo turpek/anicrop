@@ -925,7 +925,15 @@ class LayerCache(AbstractLayerCache):
                 status.matrix_2x2_bytes = _matrix_distortion_bytes(status.matrix)
                 status.baked_format = image.format
                 status.baked_dtype = image.dtype
-                status.baked_frame_size = target.global_region.size
+                if (
+                    matrix is None
+                    or _matrix_distortion_bytes(target.matrix) == status.matrix_2x2_bytes
+                ):
+                    status.baked_frame_size = target.global_region.size
+                else:
+                    status.baked_frame_size = Region.from_rect(
+                        *calculate_new_rect(status.matrix, target.region.size)
+                    ).size
                 status.baked_frame_offset = target.control._offset
                 status.baked_render_key = None
                 status.baked_edits_snapshot = tuple(

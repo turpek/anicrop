@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from anicrop.cache import (
     CachedGroupView,
@@ -31,6 +32,7 @@ from anicrop.spatial import Region
 from anicrop.transform import (
     create_pivot_transform_rel,
     mat_rotation,
+    mat_scale,
     mat_translation,
 )
 from anicrop.viewport import Viewport
@@ -1391,3 +1393,50 @@ def test_layer_cache_supports_render_canvas_hits_and_invalidates_against_render_
     np.testing.assert_array_equal(first_canvas[100, 165], [40, 40, 40, 255])
     np.testing.assert_array_equal(unclipped[100, 165], [255, 0, 0, 255])
     cache.close()
+
+
+@pytest.mark.parametrize(
+    ("angle", "scale", "w", "h"),
+    [
+        pytest.param(0.0, 1.1, 330, 330, id="scale-only"),
+        pytest.param(5.0, 1.0, 325, 325, id="rotation-only"),
+        pytest.param(5.0, 1.02, 325, 325, id="rotation-and-scale"),
+    ],
+)
+def test_layer_cache_set_baked_with_deferred_matrix_stays_clean_after_transform(
+    angle: float, scale: float, w: int, h: int
+):
+    """Ensure set_baked with an explicit matrix projects baked_frame_size so subsequent handlers keep cache clean."""
+    layer = Layer(make_img(w, h))
+    cache = LayerCache()
+    apply_scale = 1.0 / scale
+    m_s = create_pivot_transform_rel(
+        mat_scale(apply_scale, apply_scale), float(w), float(h), 0.0, 0.0
+    )
+    m_r = create_pivot_transform_rel(
+        mat_rotation(-angle), float(w), float(h), 0.0, 0.0
+    )
+    m_dist = m_r @ m_s
+
+    cache.set_baked(layer, make_img(w, h), matrix=m_dist)
+    layer.transform.scale(apply_scale, apply_scale, pivot_x=0.0, pivot_y=0.0)
+    layer.transform.rotate(-angle, pivot_x=0.0, pivot_y=0.0)
+
+    status = cache.get_state(layer)
+    assert status is not None
+    assert cache.is_dirty(layer) is False
+    assert status.baked_frame_size == layer.global_region.size
+
+
+def test_layer_cache_set_baked_with_deferred_matrix_detects_subsequent_resize_bounds():
+    """Ensure resize_bounds still invalidates cache after set_baked with an explicit matrix."""
+    layer = Layer(make_img(325, 325))
+    cache = LayerCache()
+    m_dist = create_pivot_transform_rel(mat_rotation(-5.0), 325.0, 325.0, 0.0, 0.0)
+
+    cache.set_baked(layer, make_img(325, 325), matrix=m_dist)
+    layer.transform.rotate(-5.0, pivot_x=0.0, pivot_y=0.0)
+    assert cache.is_dirty(layer) is False
+
+    layer.layout.resize_bounds(200, 200)
+    assert cache.is_dirty(layer) is True
